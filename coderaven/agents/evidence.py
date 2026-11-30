@@ -154,6 +154,23 @@ def _open_artifact_fd(run_row, path_key: str):
                 or st.st_ino != int(root_identity["ino"])):
             return None, None, ("artifact root was substituted after execution "
                                 "(identity mismatch — CR-082)")
+        # CR-082 (CI/overlayfs): inode reuse after rmtree+mkdir must still
+        # fail closed — require the execution-time nonce file to match.
+        expected_nonce = root_identity.get("nonce")
+        if expected_nonce:
+            try:
+                nonce_fd = os.open(".coderaven-artifact-root",
+                                   _FILE_OPEN_FLAGS, dir_fd=root_fd)
+            except OSError:
+                return None, None, ("artifact root was substituted after execution "
+                                    "(missing root nonce — CR-082)")
+            try:
+                got = os.read(nonce_fd, 128).decode("utf-8", errors="replace").strip()
+            finally:
+                os.close(nonce_fd)
+            if got != expected_nonce:
+                return None, None, ("artifact root was substituted after execution "
+                                    "(root nonce mismatch — CR-082)")
         # canonical relative path under the recorded root
         try:
             rel = Path(path).relative_to(Path(artifact_dir))

@@ -435,10 +435,16 @@ class TestRunner:
                                 "size": len(data)}
         if not manifest:
             return None
-        # CR-082: record the artifact ROOT identity (device + inode) so
-        # evidence access can detect root substitution before traversal
+        # CR-082: record the artifact ROOT identity (device + inode) AND a
+        # random nonce file so substitution is detected even on filesystems
+        # that reuse inodes after rmtree+mkdir (overlayfs / some CI runners).
+        import secrets as _secrets
+        root_nonce = _secrets.token_hex(16)
+        nonce_path = Path(run_dir) / ".coderaven-artifact-root"
+        nonce_path.write_text(root_nonce, encoding="utf-8")
         root_st = os.stat(run_dir)
-        root_identity = {"dev": root_st.st_dev, "ino": root_st.st_ino}
+        root_identity = {"dev": root_st.st_dev, "ino": root_st.st_ino,
+                         "nonce": root_nonce}
         marker = Path(run_dir) / "artifact-manifest.json"
         marker.write_text(json.dumps({"truncated": bool(truncated),
                                       "artifact_dir": str(Path(run_dir).resolve()),
