@@ -1,0 +1,12 @@
+{
+  "held_out": false,
+  "ground_truth": [
+    {
+      "category": "logic",
+      "file": "defects.py",
+      "line": 18,
+      "title_contains": "percent",
+      "note": "discount formula ignores compounding \u2014 seeded logic defect"
+    }
+  ]
+}

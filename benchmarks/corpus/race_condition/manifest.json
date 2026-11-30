@@ -1,0 +1,12 @@
+{
+  "held_out": false,
+  "ground_truth": [
+    {
+      "category": "race",
+      "file": "defects.py",
+      "line": 49,
+      "title_contains": "race",
+      "note": "unsynchronized counter['value'] += 1 across threads"
+    }
+  ]
+}

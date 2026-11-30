@@ -1,0 +1,12 @@
+{
+  "held_out": false,
+  "ground_truth": [
+    {
+      "category": "security",
+      "file": "defects.py",
+      "line": 62,
+      "title_contains": "sql",
+      "note": "string-concatenated SQL in find_user"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "held_out": false,
+  "ground_truth": [
+    {
+      "category": "incorrect_test",
+      "file": "tests.py",
+      "line": 14,
+      "title_contains": "test",
+      "note": "assert normalize_quantity('x') == 0 contradicts documented behavior"
+    }
+  ]
+}

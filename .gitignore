@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+
+# Runtime / local state (never publish)
+data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+.tmp/
+tmp/
+.coderaven/
+
+# Local configuration & secrets
+coderaven.yaml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Packaging intermediates (release artifacts live outside the tree)
+*.zip
+SHA256SUMS
+!SHA256SUMS.sources
+
+# Node (if present)
+node_modules/
+playwright-report/
+test-results/

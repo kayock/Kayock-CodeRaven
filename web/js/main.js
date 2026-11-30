@@ -1,0 +1,106 @@
+/* Kayock CodeRaven — application shell: router, sidebar, SSE manager. */
+"use strict";
+
+const NAV = [
+  { group: "Overview" },
+  { id: "overview", ico: "◈", title: "Overview" },
+  { id: "repositories", ico: "⛁", title: "Repositories" },
+  { id: "new-audit", ico: "✦", title: "New Audit" },
+  { group: "Audits" },
+  { id: "active", ico: "▶", title: "Active Audits" },
+  { id: "history", ico: "≡", title: "Audit History" },
+  { id: "findings", ico: "⚠", title: "Findings" },
+  { group: "Intelligence" },
+  { id: "explorer", ico: "🗂", title: "Repository Explorer" },
+  { id: "architecture", ico: "⌗", title: "Architecture Map" },
+  { id: "agents", ico: "🙠", title: "Agent Activity" },
+  { id: "coverage", ico: "▩", title: "Coverage Matrix" },
+  { group: "Assurance" },
+  { id: "verification", ico: "✓", title: "Verification Center" },
+  { id: "regression", ico: "⇄", title: "Regression Testing" },
+  { id: "qualification", ico: "⛊", title: "Release Qualification" },
+  { group: "Platform" },
+  { id: "models", ico: "⌾", title: "Model Management" },
+  { id: "analyzers", ico: "⚙", title: "Analyzer Management" },
+  { id: "github", ico: "⎇", title: "GitHub Integration" },
+  { id: "reports", ico: "🗚", title: "Reports" },
+  { id: "settings", ico: "⛭", title: "Settings" },
+  { id: "health", ico: "♥", title: "System Health" },
+];
+
+const App = {
+  sseSource: null,
+  sseJob: null,
+
+  attachSSE(jobId, logEl) {
+    if (this.sseSource) { this.sseSource.close(); this.sseSource = null; }
+    this.sseJob = jobId;
+    let lastId = parseInt(logEl.dataset.lastId || "0", 10);
+    const source = new EventSource(`/api/audits/${jobId}/events?last_event_id=${lastId}`);
+    this.sseSource = source;
+    source.addEventListener("audit", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        lastId = Math.max(lastId, data.id || 0);
+        logEl.dataset.lastId = lastId;
+        const div = document.createElement("div");
+        div.className = "ev " + (data.level || "info");
+        div.innerHTML = `<span class="t">${new Date(data.ts * 1000).toLocaleTimeString()}</span>` +
+          (data.agent ? `<span class="agent">[${esc(data.agent)}]</span>` : "") +
+          esc(data.message);
+        logEl.appendChild(div);
+        logEl.scrollTop = logEl.scrollHeight;
+        if (data.data && data.data.kind === "finding") this.refreshBadge();
+        const card = document.getElementById(`job-card-${jobId}`);
+        if (card && data.data && data.data.progress !== undefined) { /* progress via job poll */ }
+        if (["done", "failed", "cancelled", "paused"].includes(data.stage)) {
+          setTimeout(() => { source.close(); if (location.hash === "#/active") Views.active(document.getElementById("content")); }, 800);
+        }
+      } catch (e) { /* malformed event — skip */ }
+    });
+    source.onerror = () => { source.close(); };
+  },
+
+  refreshBadge() { /* hook for header badge updates */ },
+};
+
+async function render() {
+  const hash = (location.hash || "#/overview").slice(2);
+  const parts = hash.split("/");
+  const viewId = parts[0] || "overview";
+  const camelId = viewId.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  const fn = Views[viewId] || Views[camelId] || Views.overview;
+  const content = document.getElementById("content");
+  content.innerHTML = `<span class="spin"></span>`;
+  try {
+    await fn(content, parts.slice(1));
+  } catch (e) {
+    content.innerHTML = `<div class="card"><h3>Could not load “${esc(viewId)}”</h3>
+      <p style="color:var(--err)">${esc(e.message)}</p>
+      <p style="color:var(--text-dim);font-size:.84rem">Is the CodeRaven backend running on this port?</p></div>`;
+  }
+  document.querySelectorAll("nav a").forEach(a => {
+    a.classList.toggle("active", a.getAttribute("href") === `#/${viewId}` ||
+      (viewId === "audit" && a.getAttribute("href") === "#/history"));
+  });
+  document.getElementById("sidebar").classList.remove("open");
+}
+
+function buildSidebar() {
+  const nav = document.getElementById("nav");
+  nav.innerHTML = NAV.map(item => item.group
+    ? `<div class="group">${esc(item.group)}</div>`
+    : `<a href="#/${item.id}" data-id="${item.id}"><span class="ico">${item.ico}</span>${esc(item.title)}</a>`).join("");
+}
+
+window.addEventListener("hashchange", render);
+window.addEventListener("DOMContentLoaded", () => {
+  buildSidebar();
+  render();
+  document.getElementById("menu-toggle").onclick = () =>
+    document.getElementById("sidebar").classList.toggle("open");
+  setInterval(async () => {
+    try { const h = await fetch("/api/health"); if (!h.ok) throw new Error(); }
+    catch (e) { /* backend down — views will surface errors on next navigation */ }
+  }, 30000);
+});

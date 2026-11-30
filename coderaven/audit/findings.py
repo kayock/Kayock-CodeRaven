@@ -1,0 +1,290 @@
+"""Finding schema constants, status transitions, validation and deduplication.
+
+Statuses (product spec §7):
+  suspected_defect, verified_defect, disputed_finding, false_positive,
+  verified_repair, unverified_repair, accepted_risk, inconclusive,
+  requires_human_review.
+
+Rule: an AI-generated finding may only become verified_defect when an
+independent verification pass confirmed it against actual source (see
+agents.verifier). Analyzer findings are deterministic tool output; their status
+remains suspected_defect until a human or the verifier adjudicates them.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from difflib import SequenceMatcher
+
+from coderaven.analyzers.base import Finding
+
+# CR-042/050: ONE authoritative status vocabulary and transition model,
+# shared by API, verifier, qualification, reports and UI. Repair lifecycle:
+# verified_defect -> unverified_repair (patch proposed) -> verified_repair
+# (repair verified with evidence) or back to verified_defect/suspected_defect
+# on defect recurrence. The 1.0.3 table contained "repaired", a status that
+# never existed in FINDING_STATUSES, and omitted the real repair statuses.
+FINDING_STATUS_TRANSITIONS = {
+    "suspected_defect": {"verified_defect", "false_positive", "accepted_risk",
+                         "requires_human_review", "disputed_finding",
+                         "inconclusive"},
+    "verified_defect": {"unverified_repair", "accepted_risk", "false_positive",
+                        "requires_human_review", "disputed_finding",
+                        "inconclusive"},
+    "false_positive": {"suspected_defect", "verified_defect",
+                       "disputed_finding", "inconclusive", "accepted_risk"},
+    "disputed_finding": {"suspected_defect", "verified_defect",
+                         "false_positive", "accepted_risk",
+                         "requires_human_review", "inconclusive",
+                         "unverified_repair"},
+    "inconclusive": {"suspected_defect", "verified_defect", "false_positive",
+                     "accepted_risk", "requires_human_review",
+                     "disputed_finding", "unverified_repair"},
+    "requires_human_review": {"verified_defect", "false_positive",
+                              "accepted_risk", "suspected_defect",
+                              "disputed_finding", "inconclusive",
+                              "unverified_repair"},
+    "accepted_risk": {"suspected_defect", "verified_defect", "false_positive",
+                      "requires_human_review"},
+    # repair lifecycle (CR-050)
+    "unverified_repair": {"verified_repair", "suspected_defect",
+                          "verified_defect", "false_positive", "accepted_risk",
+                          "requires_human_review", "disputed_finding",
+                          "inconclusive"},
+    "verified_repair": {"suspected_defect", "verified_defect",
+                        "accepted_risk", "false_positive",
+                        "requires_human_review", "inconclusive"},
+}
+
+# statuses whose manual assignment REQUIRES recorded authority + substantive
+# evidence, and which release gates consult (CR-046). accepted_risk is a
+# DECISION (risk acceptance), false_positive/verified_repair are PROOF
+# claims — the evidence requirement differs deliberately.
+GATE_RELEVANT_STATUSES = {"verified_defect", "false_positive",
+                          "verified_repair", "accepted_risk"}
+# decisions that CLAIM something is proven true/false — require supporting
+# evidence; accepted_risk does not claim proof, only recorded responsibility
+EVIDENCE_REQUIRED_STATUSES = {"verified_defect", "false_positive",
+                              "verified_repair"}
+# CR-046: explicit authority declarations. Self-declared local authority is
+# recorded as such — clearly distinguishable from authenticated identity.
+VALID_AUTHORITIES = {"declared_local_operator", "authenticated_identity"}
+
+
+def _meaningful_text(text: str, *, min_chars: int, min_words: int) -> bool:
+    """CR-046: a justification is meaningful only if it actually explains —
+    minimum length alone accepted 'aaaaaaa' as adjudication rationale."""
+    t = (text or "").strip()
+    if len(t) < min_chars:
+        return False
+    words = {w.strip(".,;:()[]\"'").lower() for w in t.split() if w.strip(".,;:()[]\"'")}
+    return len(words) >= min_words
+
+
+def adjudicate_finding(db, events, finding_id: int, new_status: str, *,
+                       adjudicator: str, justification: str,
+                       authority: str | None = None,
+                       evidence_note: str | None = None) -> dict:
+    """CR-042/046/047: THE single enforcement point for finding status
+    transitions — atomic and concurrency-safe.
+
+    - validates the transition against FINDING_STATUS_TRANSITIONS, re-reading
+      the current status INSIDE the transaction (no stale-state races)
+    - gate-relevant statuses require an explicitly DECLARED authority
+      (declared_local_operator or authenticated_identity — recorded verbatim
+      so self-declared local authority stays distinguishable); there is no
+      anonymous default
+    - proven-claim statuses (verified_defect, false_positive,
+      verified_repair) additionally require substantive supporting evidence;
+      accepted_risk requires justification + authority but not proof evidence
+      (accepting a risk is not proving a finding false)
+    - finding update + append-only adjudication row happen in ONE atomic
+      transaction; a failure rolls back BOTH
+    - events are published only after the transaction commits
+    """
+    import time as _t
+
+    if new_status not in FINDING_STATUSES:
+        raise ValueError(f"unknown status {new_status!r}")
+    if not _meaningful_text(justification, min_chars=20, min_words=5):
+        raise ValueError(
+            "adjudication requires a meaningful justification "
+            "(>= 20 chars, >= 5 distinct words) — a length-only or "
+            "content-free rationale is rejected")
+    if not (adjudicator or "").strip():
+        raise ValueError(
+            "adjudication requires a recorded adjudicator identity — "
+            "anonymous gate decisions are not accepted")
+    if new_status in GATE_RELEVANT_STATUSES:
+        if authority not in VALID_AUTHORITIES:
+            raise ValueError(
+                f"gate-relevant status {new_status!r} requires explicitly "
+                f"declared authority (one of {sorted(VALID_AUTHORITIES)}) — "
+                "no implicit local-operator fallback exists")
+    if new_status in EVIDENCE_REQUIRED_STATUSES:
+        if not _meaningful_text(evidence_note or "", min_chars=15, min_words=3):
+            raise ValueError(
+                f"status {new_status!r} claims a verified fact and requires "
+                "substantive supporting evidence (evidence_note)")
+    now = _t.time()
+    # CR-047: ONE atomic transaction — validation re-reads the committed
+    # state, so concurrent adjudications serialize instead of racing
+    with db.transaction():
+        row = db.query_one("SELECT * FROM findings WHERE id = ?", (finding_id,))
+        if not row:
+            raise ValueError(f"finding {finding_id} not found")
+        old_status = row["status"] or "suspected_defect"
+        if new_status != old_status and new_status not in FINDING_STATUS_TRANSITIONS.get(
+                old_status, set()):
+            raise ValueError(
+                f"invalid transition {old_status!r} -> {new_status!r} — allowed: "
+                f"{sorted(FINDING_STATUS_TRANSITIONS.get(old_status, set()))}")
+        updates = {"status": new_status, "updated_at": now}
+        verification = {}
+        try:
+            verification = json.loads(row["verification_json"] or "{}")
+            if not isinstance(verification, dict):
+                verification = {}
+        except (ValueError, TypeError):
+            verification = {}
+        if new_status == "accepted_risk":
+            verification["risk_acceptance"] = {
+                "authorized_by": adjudicator.strip(),
+                "authority": authority,
+                "justification": justification.strip(),
+                "evidence_note": evidence_note,
+                "adjudicated_at": now,
+            }
+            updates["verification_json"] = json.dumps(verification, default=str)
+        elif new_status in GATE_RELEVANT_STATUSES:
+            verification["manual_adjudication"] = {
+                "adjudicator": adjudicator.strip(), "authority": authority,
+                "justification": justification.strip(),
+                "evidence_note": evidence_note, "adjudicated_at": now}
+            updates["verification_json"] = json.dumps(verification, default=str)
+        db.update("findings", finding_id, updates)
+        # durable, append-only audit trail — rolled back together with the
+        # status update if this insert fails (CR-047)
+        db.insert("adjudications", {
+            "finding_id": finding_id, "finding_uid": row["uid"],
+            "job_id": row["job_id"] if "job_id" in row.keys() else None,
+            "old_status": old_status, "new_status": new_status,
+            "adjudicator": adjudicator.strip(),
+            "authority": authority,
+            "justification": justification.strip(),
+            "evidence_note": evidence_note, "created_at": now})
+    # events only after successful commit (CR-047)
+    events.publish(row["job_id"] if "job_id" in row.keys() else None, "info",
+                   f"adjudication: finding {row['uid']} {old_status} -> {new_status} "
+                   f"by {adjudicator.strip()} ({authority})",
+                   stage="adjudication", agent="user",
+                   data={"finding_id": finding_id, "new_status": new_status,
+                         "authority": authority})
+    return dict(db.query_one("SELECT * FROM findings WHERE id = ?", (finding_id,)))
+
+
+FINDING_STATUSES = [
+    "suspected_defect", "verified_defect", "disputed_finding", "false_positive",
+    "verified_repair", "unverified_repair", "accepted_risk", "inconclusive",
+    "requires_human_review",
+]
+
+SEVERITIES = ["critical", "high", "medium", "low", "info"]
+SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
+
+AI_STATUSES = {"suspected_defect"}
+VERIFIED_ALLOWED = {"verified_defect", "disputed_finding", "false_positive", "inconclusive"}
+
+
+def make_uid(prefix: str) -> str:
+    import uuid
+
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+FINDING_DB_COLUMNS = (
+    "uid", "title", "severity", "confidence", "status", "category", "file_path",
+    "line_start", "line_end", "evidence", "explanation", "impact", "reproduction",
+    "repair_recommendation", "regression_test", "origin_agent", "origin_type",
+    "origin_tool", "dedup_key", "merged_count",
+)
+
+
+def finding_row(finding: Finding) -> dict:
+    """DB-safe projection of a Finding (drops non-column fields like verification)."""
+    data = finding.to_dict()
+    return {k: v for k, v in data.items() if k in FINDING_DB_COLUMNS}
+
+
+def dedup_key(finding: Finding) -> str:
+    """Content-based dedup key: category + path + line bucket + title shape."""
+    path = (finding.file_path or "").lower()
+    line_bucket = (finding.line_start or 0) // 5
+    title_sig = re.sub(r"[^a-z0-9]+", " ", (finding.title or "").lower())[:120]
+    payload = f"{finding.category or ''}|{path}|{line_bucket}|{title_sig}"
+    return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()  # non-crypto fingerprint
+
+
+def similar(a: str, b: str, threshold: float = 0.82) -> bool:
+    ratio = SequenceMatcher(None, (a or "").lower(), (b or "").lower()).ratio()
+    return ratio >= threshold
+
+
+def merge_duplicate(existing: dict, incoming: Finding) -> bool:
+    """True when the incoming finding is a duplicate worth merging into existing."""
+    if existing.get("dedup_key") and incoming.dedup_key:
+        if existing["dedup_key"] == incoming.dedup_key:
+            return True
+    return bool(existing.get("file_path") == incoming.file_path and existing.get("line_start") == incoming.line_start and (existing.get("category") or "") == (incoming.category or "") and similar(existing.get("title", ""), incoming.title))
+
+
+def validate_location(finding: dict, snapshot_files: set[str], snapshot_root=None) -> str | None:
+    """Validate that file/line references exist in the snapshot.
+
+    Returns an error string when invalid, None when the location checks out.
+    """
+    path = finding.get("file_path")
+    if not path:
+        return "missing file_path"
+    path = path.replace("\\", "/")
+    norm = path.removeprefix("./")
+    if norm not in snapshot_files:
+        # tolerate tool-style absolute paths by suffix match
+        candidates = [p for p in snapshot_files if p.endswith(("/" + norm, norm))]
+        if len(candidates) != 1:
+            return f"file_path {path!r} not present in snapshot"
+        norm = candidates[0]
+        finding["file_path"] = norm
+    line_start = finding.get("line_start")
+    if line_start is not None:
+        try:
+            line_start = int(line_start)
+        except (TypeError, ValueError):
+            return f"line_start {line_start!r} is not an integer"
+        if line_start < 1:
+            return f"line_start {line_start} is invalid"
+        if snapshot_root is not None:
+            try:
+                from coderaven.core.security import contained_path
+
+                full = contained_path(snapshot_root, norm)
+                line_count = full.read_text(encoding="utf-8", errors="replace").count("\n") + 1
+                if line_start > line_count:
+                    return f"line_start {line_start} beyond end of file ({line_count} lines)"
+            except (OSError, ValueError):
+                return f"file {norm} unreadable in snapshot"
+    return None
+
+
+def excerpt(source: str, line_start: int | None, line_end: int | None,
+            context: int = 3, max_chars: int = 1200) -> str:
+    """Extract code evidence with line numbers."""
+    if not line_start:
+        return (source[:max_chars] if source else "")
+    lines = source.splitlines()
+    start = max(0, int(line_start) - 1 - context)
+    end = min(len(lines), (line_end or line_start) + context)
+    chosen = lines[start:end]
+    numbered = [f"{start + i + 1:>5}| {ln}" for i, ln in enumerate(chosen)]
+    return "\n".join(numbered)[:max_chars]

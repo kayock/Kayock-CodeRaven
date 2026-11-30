@@ -1,0 +1,43 @@
+# Kayock CodeRaven sample configuration (no credentials included).
+server:
+  host: "127.0.0.1"        # keep localhost unless you understand docs/SECURITY.md
+  port: 8420
+  log_level: "INFO"
+
+database:
+  path: "data/coderaven.db"
+
+data_dir: "data"
+repos_dir: "data/repos"
+work_dir: "data/work"
+
+providers:
+  - name: "ollama-local"
+    type: "ollama"                 # ollama | llamacpp | lmstudio | openai_compatible
+    base_url: "http://127.0.0.1:11434"
+    api_key_env: null              # NAME of env var holding a key, never the key itself
+    default_model: "qwen2.5-coder:7b"
+    context_length: 32768
+    temperature: 0.2
+    timeout: 600
+    max_tokens_per_call: 2048
+
+audit:
+  max_concurrent_jobs: 2
+  max_concurrent_agents: 2         # 1 => strictly sequential inference
+  enable_verification: true
+  verify_min_severity: "medium"
+
+indexing:
+  incremental: true
+
+testing:
+  allow_network: false             # repo tests run offline by default
+  sandbox: "auto"
+
+github:
+  token_env: null                  # e.g. GITHUB_TOKEN; token is read from env only
+  require_explicit_write_consent: true
+
+reports:
+  output_dir: "data/reports"

@@ -1,0 +1,12 @@
+{
+  "held_out": true,
+  "ground_truth": [
+    {
+      "category": "state_machine",
+      "file": "defects.py",
+      "line": 27,
+      "title_contains": "state",
+      "note": "ALLOWED dict gives 'new' a direct 'shipped'-like gap: transitions must be validated against the CURRENT state only"
+    }
+  ]
+}

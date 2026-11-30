@@ -1,0 +1,19 @@
+{
+  "held_out": true,
+  "ground_truth": [
+    {
+      "category": "security",
+      "file": "mod_059.py",
+      "line": 4,
+      "title_contains": "sql",
+      "note": "SQL injection in generated module 59"
+    },
+    {
+      "category": "security",
+      "file": "mod_097.py",
+      "line": 4,
+      "title_contains": "path",
+      "note": "path traversal in generated module 97"
+    }
+  ]
+}

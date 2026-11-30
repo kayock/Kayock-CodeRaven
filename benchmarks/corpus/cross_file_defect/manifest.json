@@ -1,0 +1,12 @@
+{
+  "held_out": true,
+  "ground_truth": [
+    {
+      "category": "cross_file",
+      "file": "utils.py",
+      "line": 5,
+      "title_contains": "quantity",
+      "note": "process_order does not call normalize_quantity; quantity flows unvalidated from caller (cross-file contract gap)"
+    }
+  ]
+}

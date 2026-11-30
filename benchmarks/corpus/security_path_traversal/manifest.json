@@ -1,0 +1,12 @@
+{
+  "held_out": false,
+  "ground_truth": [
+    {
+      "category": "security",
+      "file": "defects.py",
+      "line": 68,
+      "title_contains": "path",
+      "note": "open('/etc/app/' + path) with user-controlled path"
+    }
+  ]
+}
