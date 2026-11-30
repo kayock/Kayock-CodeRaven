@@ -47,4 +47,11 @@ jobs:
         run: |
           VERSION=$(tr -d '[:space:]' < VERSION)
           python scripts/package_release.py . "$VERSION"
-          python scripts/qualification/package_readiness.py "Kayock-CodeRaven-${VERSION}.zip" SHA256SUMS
+          # package_release writes the archive beside the project tree
+          ZIP="../Kayock-CodeRaven-${VERSION}.zip"
+          SUMS="../SHA256SUMS"
+          if [ ! -f "$ZIP" ]; then
+            ZIP="Kayock-CodeRaven-${VERSION}.zip"
+            SUMS="SHA256SUMS"
+          fi
+          python scripts/qualification/package_readiness.py "$ZIP" "$SUMS"
