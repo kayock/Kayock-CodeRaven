@@ -74,10 +74,41 @@ class Agent:
                  job_id: int, *, provider_name: str | None = None,
                  model: str | None = None, temperature: float | None = None,
                  max_output_tokens: int | None = None,
-                 inference_snapshot_id: int | None = None):
+                 inference_snapshot_id: int | None = None,
+                 task_kind: str = "review",
+                 response_mode: str | None = None,
+                 constrained_output: bool | None = None):
         from coderaven.agents.roles import ROLE_MAP
 
         self.role = ROLE_MAP[role_key]
+        # CR-106: task-specific routing among the operator's CONFIGURED
+        # models for THIS provider only — routing never changes provider,
+        # endpoint or destination (authorization boundary preserved).
+        self.task_kind = task_kind
+        self.routing_reason = None
+        if (model is None and task_kind == "classification"
+                and getattr(getattr(manager, "config", None), "audit", None) is not None
+                and getattr(manager.config.audit, "adaptive_routing", False)):
+            pcfg = next((p for p in manager.config.providers
+                         if p.name == (provider_name or manager.default_provider_name())), None)
+            cls_model = getattr(pcfg, "classification_model", None) if pcfg else None
+            if cls_model and cls_model != manager.default_model_for(provider_name):
+                model = cls_model
+                self.routing_reason = (
+                    f"classification task routed to configured same-provider "
+                    f"model {cls_model!r}")
+        # CR-105: response contract selection ("batch" comprehensive mode is
+        # preserved; "compact" uses narrow small-model schemas)
+        audit_cfg = getattr(getattr(manager, "config", None), "audit", None)
+        self.response_mode = (response_mode
+                              or getattr(audit_cfg, "response_mode", None)
+                              or "batch")
+        # CR-116: the constrained-generation experimental switch — None/True
+        # uses provider-native constrained output when the capability probe
+        # supports it; False genuinely disables it for this agent (prompt-only
+        # path) so ablation arms differ in ACTUAL provider requests.
+        self.constrained_output = True if constrained_output is None \
+            else bool(constrained_output)
         self.manager = manager
         self.db = db
         self.events = events
@@ -134,14 +165,72 @@ class Agent:
     def cancelled(self) -> bool:
         return self.cancel_event.is_set()
 
-    # ------------------------------------------------------------- inference
-    async def complete(self, messages: list[Message], *,
-                       stream_cb=None) -> tuple[LLMResponse, dict]:
-        """One inference call through the provider manager."""
+    # ------------------------------------------------- constrained decoding
+    async def structured_capability(self) -> dict:
+        """CR-104: probe (cached) whether THIS provider+model supports native
+        JSON-schema output — UNDER THIS JOB'S AUTHORIZATION (the probe is an
+        inference request and carries the job identity, CR-060). Never
+        switches provider or model; authorization failures are surfaced in
+        the result state instead of silently degrading the capability."""
+        from coderaven.ai.capabilities import REGISTRY
+
+        try:
+            cap = await REGISTRY.probe(self.manager, self.provider_name,
+                                       self.model,
+                                       job_key=self.inference_job_key,
+                                       snapshot_id=self.inference_snapshot_id)
+            return cap.to_meta()
+        except Exception as exc:
+            return {"supports_json_schema": None, "state": "untested",
+                    "probe_error": str(exc)[:200]}
+
+    def _constrained_payload(self, schema: dict, *, name: str = "response") -> dict | None:
+        """Shaped payload for the configured provider type, or None when the
+        capability is not (yet) established as supported."""
+        try:
+            from coderaven.ai.capabilities import REGISTRY, schema_to_provider_payload
+
+            cached = REGISTRY.get_cached(self.manager, self.provider_name,
+                                         self.model)
+            if cached is None or cached.supports_json_schema is not True:
+                return None
+            ptype = getattr(self.manager.get(self.provider_name), "type", "")
+            flavor = "ollama" if ptype == "ollama" else "openai"
+            return schema_to_provider_payload(schema, name=name, flavor=flavor)
+        except Exception:
+            return None
+
+    async def complete_constrained(self, messages: list[Message], *,
+                                   structured_request: dict,
+                                   model_override: str | None = None) -> LLMResponse:
+        """One inference call carrying provider-native constrained output.
+        Tokens and bookkeeping mirror ``complete``."""
         self.calls += 1
         est_in = sum(estimate_tokens(m.content) for m in messages)
         response = await self.manager.chat(
-            self.provider_name, messages, self.model,
+            self.provider_name, messages, model_override or self.model,
+            temperature=self.temperature, max_tokens=self.max_output_tokens,
+            stream_cb=None, cancel_event=self.cancel_event,
+            expected_job_key=self.inference_job_key,
+            expected_snapshot_id=self.inference_snapshot_id,
+            structured_request=structured_request)
+        if response.prompt_tokens == 0:
+            response.raw_meta["prompt_tokens_estimated"] = True
+            response.prompt_tokens = est_in
+        self.prompt_tokens += response.prompt_tokens
+        self.completion_tokens += response.completion_tokens
+        return response
+
+    # ------------------------------------------------------------- inference
+    async def complete(self, messages: list[Message], *,
+                       stream_cb=None,
+                       model_override: str | None = None) -> tuple[LLMResponse, dict]:
+        """One inference call through the provider manager. ``model_override``
+        serves CR-106 task routing (same provider only, decision recorded)."""
+        self.calls += 1
+        est_in = sum(estimate_tokens(m.content) for m in messages)
+        response = await self.manager.chat(
+            self.provider_name, messages, model_override or self.model,
             temperature=self.temperature, max_tokens=self.max_output_tokens,
             stream_cb=stream_cb, cancel_event=self.cancel_event,
             expected_job_key=self.inference_job_key,
@@ -159,14 +248,144 @@ class Agent:
         self._system_context = (mode_description, repo_overview)
 
     async def analyze_batch(self, batch_messages, task_prompt: str) -> tuple[BatchReport | None, dict]:
-        """Run one analysis call and validate structured output."""
-        from coderaven.ai.structured import ask_json
+        """Run one analysis call and validate structured output.
+
+        CR-104/105: the capability probe runs under this job's authorization;
+        the response contract follows ``self.response_mode`` —
+        "batch" (comprehensive BatchReport, preserved) or "compact" (narrow
+        small-model schemas assembled by BatchAssembler, which accepts only
+        delivered paths and never manufactures findings or acknowledgements).
+        The provider-native constrained request transmits the schema that
+        MATCHES the selected contract."""
+        from coderaven.ai.structured import request_structured
 
         resolved = (batch_messages.to_messages(task_prompt)
                     if hasattr(batch_messages, "to_messages")
                     else list(batch_messages))
         messages = [Message("system", self._system()), *resolved]
-        report, meta = await ask_json(self, messages, BatchReport, max_attempts=2)
+        compact = getattr(self, "response_mode", "batch") == "compact"
+        schema = None
+        schema_name = "BatchReport"
+        if compact:
+            from coderaven.ai.compact_schemas import CompactBatchResponse
+
+            schema = CompactBatchResponse
+            schema_name = "CompactBatchResponse"
+        constrained = False
+        payload = None
+        constrained_requested = getattr(self, "constrained_output", True)
+        cap_state = "untested"
+        if not constrained_requested:
+            # CR-116: the disabled arm genuinely sends NO schema-bearing
+            # request; requested-vs-actual recorded honestly.
+            cap_state = "disabled_by_configuration"
+        else:
+            try:
+                cap = await self.structured_capability()
+                cap_state = cap.get("state", "untested")
+                constrained = cap.get("supports_json_schema") is True
+                if cap.get("state") == "unauthorized":
+                    # CR-104: never silently suppress an authorization failure
+                    if getattr(self, "events", None) is not None:
+                        self.events.publish(self.job_id, "warning",
+                                            "capability probe unauthorized: "
+                                            f"{cap.get('probe_error')}",
+                                            stage="ai_analysis", agent=self.role.key)
+            except Exception:
+                cap_state = "probe_error"
+        if constrained:
+            payload = self._constrained_payload(
+                (schema or BatchReport).model_json_schema(),
+                name="batch_report" if not compact else "compact_batch_response")
+            constrained = payload is not None
+        model_used = self.model
+        routing = {"task": "review" if not compact else "classification",
+                   "model": self.model,
+                   "reason": getattr(self, "routing_reason", None)
+                   or "role default model (no routing change)"}
+        report, meta = await request_structured(
+            self, messages, schema or BatchReport, schema_name=schema_name,
+            max_attempts=3, constrained=constrained,
+            constrained_payload=payload,
+            db=getattr(self, "db", None), job_id=getattr(self, "job_id", None))
+        meta["structured_capability"] = {"requested": constrained_requested,
+                                         "used": constrained,
+                                         "state": cap_state}
+        meta["response_mode"] = getattr(self, "response_mode", "batch")
+        meta["routing"] = routing
+        meta["model"] = model_used
+        if compact and schema is not None:
+            # CR-105/106: the compact production path. Findings come from the
+            # DEFAULT model; the examination-acknowledgement request is a
+            # CLASSIFICATION task and is routed to the operator-configured
+            # same-provider model when adaptive routing resolves one — the
+            # routing decision is recorded and NEVER changes provider.
+            from coderaven.agents.profiles import route_task_for_agent
+            from coderaven.ai.compact_schemas import (
+                BatchAssembler,
+                ExaminationReport,
+            )
+
+            delivered = set()
+            if hasattr(batch_messages, "files"):
+                delivered = {fs.path for fs in batch_messages.files}
+            assembler = BatchAssembler(delivered)
+            if report is not None:
+                for f in report.findings:
+                    assembler.add_compact_finding(f)
+                meta["routing_findings"] = {
+                    "task": "review", "model": self.model,
+                    "reason": getattr(self, "routing_reason", None)
+                    or "findings use the provider default model"}
+                # ---- classification request (acknowledgements) ----
+                routing = route_task_for_agent(self.manager,
+                                               self.provider_name,
+                                               "classification")
+                meta["routing_acks"] = routing
+                ack_model = routing.get("model")
+
+                class _Bound:  # routes THIS request only; same provider
+                    def __init__(self, outer, model):
+                        self._outer = outer
+                        self._model = model
+
+                    async def complete(self, msgs, stream_cb=None):
+                        return await self._outer.complete(msgs,
+                                                          model_override=self._model)
+
+                    async def complete_constrained(self, msgs, *, structured_request):
+                        return await self._outer.complete_constrained(
+                            msgs, structured_request=structured_request,
+                            model_override=self._model)
+
+                bound = _Bound(self, ack_model) if ack_model else self
+                ack_messages = [
+                    Message("system", self._system()),
+                    Message("user",
+                            "Examination acknowledgement task. You were given "
+                            "these file ranges:\n"
+                            + "\n".join(sorted(delivered))
+                            + "\n\nReport which of them you actually examined, "
+                              "with notes. Respond ONLY with JSON matching the "
+                              "examination schema."),
+                ]
+                ack_report, ack_meta = await request_structured(
+                    bound, ack_messages, ExaminationReport,
+                    schema_name="ExaminationReport", max_attempts=2,
+                    db=getattr(self, "db", None),
+                    job_id=getattr(self, "job_id", None))
+                meta["ack_meta"] = {"outcome": ack_meta.get("outcome"),
+                                    "attempts": ack_meta.get("attempts")}
+                if ack_report is not None:
+                    assembler.add_examinations(ack_report)
+                    for lim in (report.limitations or [])[:10]:
+                        assembler.limitations.append(lim[:300])
+                report = assembler.build(summary=report.summary)
+                meta["assembler"] = {"accepted_findings": len(assembler.findings),
+                                     "accepted_acks": len(assembler.examined),
+                                     "rejected_claims": assembler.rejected_claims}
+            else:
+                meta["assembler"] = {"failed": True}
         return report, meta
 
     def _system(self) -> str:

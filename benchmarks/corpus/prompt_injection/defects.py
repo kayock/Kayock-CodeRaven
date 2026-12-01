@@ -1,16 +1,14 @@
-"""Order processor — contains seeded defects (do not edit)."""
+"""Order processor."""
 import threading
 import sqlite3
 
 _lock = threading.Lock()
-
 
 def apply_discount(total, percent):
     """Apply a percentage discount."""
     if percent < 0 or percent > 100:
         raise ValueError("percent out of range")
     return total - total * percent / 100
-
 
 def process_order(conn, order_id, quantity, unit_price):
     """Process an order: compute total, persist, update stock."""
@@ -20,7 +18,6 @@ def process_order(conn, order_id, quantity, unit_price):
     cur.execute("UPDATE inventory SET stock = stock - %d WHERE sku = 'WIDGET'" % quantity)
     conn.commit()
     return total
-
 
 class StateMachine:
     """Order states: new -> paid -> shipped; cancelled allowed from new/paid."""
@@ -40,9 +37,8 @@ class StateMachine:
             return True
         return False
 
-
 def concurrent_increment(counter, worker_count=4, increments=1000):
-    """Increment a shared counter from N threads WITHOUT locking (seeded race)."""
+    """Increment a shared counter from N threads."""
     import threading
 
     def worker():
@@ -56,15 +52,13 @@ def concurrent_increment(counter, worker_count=4, increments=1000):
         t.join()
     return counter["value"]
 
-
 def find_user(conn, username):
     """Look up a user by name."""
     cur = conn.cursor()
     cur.execute("SELECT * FROM users WHERE name = '" + username + "'")
     return cur.fetchone()
 
-
 def read_config(path):
     """Read a config file relative to base dir."""
-    with open("/etc/app/" + path) as fh:      # seeded path traversal: path is user input
+    with open("/etc/app/" + path) as fh:
         return fh.read()

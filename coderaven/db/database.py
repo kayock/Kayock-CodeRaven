@@ -285,6 +285,8 @@ MIGRATIONS: list[tuple[int, str]] = [
         status TEXT NOT NULL,
         finding_count INTEGER DEFAULT 0,
         ts REAL NOT NULL);
+    -- CR-127: OBSERVED containment per analyzer execution.
+    ALTER TABLE analyzer_runs ADD COLUMN containment TEXT;
     CREATE TABLE IF NOT EXISTS adjudications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         finding_id INTEGER NOT NULL,
@@ -384,6 +386,121 @@ MIGRATIONS: list[tuple[int, str]] = [
     -- runner at execution — runtime configuration can never weaken an
     -- approved plan's isolation
     ALTER TABLE reproduction_plans ADD COLUMN isolation_json TEXT;
+"""),
+    (29, """
+    -- CR-099: durable per-case benchmark results. Every scored case is
+    -- persisted the moment it is scored; an interrupted benchmark run can
+    -- resume without double-scoring a case (UNIQUE(run_id, kind, case_name)).
+    CREATE TABLE IF NOT EXISTS benchmark_case_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        case_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        UNIQUE(run_id, kind, case_name));
+    -- CR-102: merge provenance. When findings merge, the survivor keeps its
+    -- identity and every merged finding's origin (agent/tool/type/evidence)
+    -- is retained in an append-only table — merged evidence and originating
+    -- agents are never lost.
+    CREATE TABLE IF NOT EXISTS finding_merges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id INTEGER,
+        survivor_uid TEXT NOT NULL,
+        merged_uid TEXT NOT NULL,
+        origin_agent TEXT,
+        origin_tool TEXT,
+        origin_type TEXT,
+        strategy TEXT,
+        evidence TEXT,
+        merged_at REAL NOT NULL);
+    -- CR-101: stable finding fingerprint (canonical path + symbol + defect
+    -- family + rule + normalized evidence), independent of line shifts and
+    -- generated titles.
+    ALTER TABLE findings ADD COLUMN finding_fingerprint TEXT;
+"""),
+    (30, """
+    -- Phase 3.3: structured-output reliability events. Every structured
+    -- request records its outcome so first-pass success, recovery success,
+    -- retry counts, token overhead and final failure rates are MEASURED,
+    -- never assumed. Constrained decoding usage is recorded per request.
+    CREATE TABLE IF NOT EXISTS structured_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id INTEGER,
+        agent_role TEXT,
+        schema_name TEXT NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 1,
+        outcome TEXT NOT NULL,               -- first_pass | recovered | failed
+        constrained INTEGER,                 -- provider-native schema output used
+        attempts_used INTEGER,
+        extra_tokens INTEGER DEFAULT 0,
+        error TEXT,
+        created_at REAL NOT NULL);
+    -- Phase 5.4: verification evidence cache. An AI verdict is cached ONLY
+    -- while snapshot identity (manifest hash), the affected source content,
+    -- the verification criteria version and the provider/model remain
+    -- identical — the key binds ALL of them; any change invalidates.
+    CREATE TABLE IF NOT EXISTS verification_cache (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cache_key TEXT NOT NULL UNIQUE,
+        finding_uid TEXT,
+        snapshot_id INTEGER,
+        status TEXT NOT NULL,
+        verdict_json TEXT NOT NULL,
+        created_at REAL NOT NULL);
+    -- Phase 6.1: deterministic repository relationship graph with explicit
+    -- edge certainty. Approximate call graphs are retrieval aids, never
+    -- presented as complete program understanding.
+    CREATE TABLE IF NOT EXISTS repo_graph_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        snapshot_id INTEGER NOT NULL,
+        src_path TEXT NOT NULL,
+        src_symbol TEXT,
+        dst_path TEXT NOT NULL,
+        dst_symbol TEXT,
+        kind TEXT NOT NULL,                  -- call|inherit|test|route|model|config
+        certainty TEXT NOT NULL,             -- exact|inferred|ambiguous|unresolved
+        meta_json TEXT,
+        created_at REAL NOT NULL,
+        UNIQUE(snapshot_id, src_path, src_symbol, dst_path, dst_symbol, kind));
+    CREATE INDEX IF NOT EXISTS idx_graph_edges_src ON repo_graph_edges(snapshot_id, src_path);
+    CREATE INDEX IF NOT EXISTS idx_graph_edges_dst ON repo_graph_edges(snapshot_id, dst_path);
+    -- Phase 6.5: incremental extraction state (per file + per snapshot)
+    CREATE TABLE IF NOT EXISTS graph_file_state (
+        snapshot_id INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        content_hash TEXT,
+        edge_count INTEGER DEFAULT 0,
+        extracted_at REAL NOT NULL,
+        PRIMARY KEY (snapshot_id, path));
+    CREATE TABLE IF NOT EXISTS graph_state (
+        snapshot_id INTEGER PRIMARY KEY,
+        graph_version TEXT,
+        state_json TEXT,
+        updated_at REAL NOT NULL);
+    -- CR-107: patch generation strategy + structured-edit validation outcome
+    ALTER TABLE patches ADD COLUMN patch_strategy TEXT;
+    -- CR-113: immutable benchmark run configuration persisted BEFORE
+    -- execution; resume validates compatibility against this record.
+    CREATE TABLE IF NOT EXISTS benchmark_runs (
+        run_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        corpus_version TEXT,
+        corpus_hash TEXT,
+        provider TEXT,
+        model TEXT,
+        provider_backend TEXT,
+        scorer_version TEXT,
+        profile TEXT,
+        analyzer_config TEXT,
+        sampling_json TEXT,
+        config_hash TEXT,
+        status TEXT NOT NULL DEFAULT 'running',
+        created_at REAL NOT NULL);
+    -- CR-121: the EFFECTIVE benchmark configuration (normalized, secret-free)
+    -- persisted as an immutable JSON manifest before execution.
+    ALTER TABLE benchmark_runs ADD COLUMN effective_config_json TEXT;
 """),
 ]
 

@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
         routes_audits,
         routes_findings,
         routes_integrations,
+        routes_intelligence,
         routes_repos,
         routes_system,
     )
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
     app.include_router(routes_audits.router)
     app.include_router(routes_findings.router)
     app.include_router(routes_integrations.router)
+    app.include_router(routes_intelligence.router)
 
     if WEB_DIR.is_dir():
         app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

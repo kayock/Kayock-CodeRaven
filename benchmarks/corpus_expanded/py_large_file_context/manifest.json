@@ -1,0 +1,16 @@
+{
+  "name": "py_large_file_context",
+  "split": "held_out",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d26",
+      "category": "large_context",
+      "file": "big_service.py",
+      "title_contains": "report",
+      "note": "deep defect inside a ~1200-line file",
+      "line": 7206
+    }
+  ]
+}

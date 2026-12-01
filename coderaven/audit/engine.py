@@ -31,6 +31,7 @@ from coderaven.coverage.tracker import CoverageTracker
 log = logging.getLogger("coderaven.engine")
 
 STAGES = ["prepare", "static_analysis", "ai_analysis", "tests", "verification",
+          "historical",
           "dedup", "coverage_finalize", "knowledge_update", "compare",
           "qualification", "summarize"]
 
@@ -156,7 +157,31 @@ class AuditEngine:
         files = self.snap.indexable_files(snapshot_id)
         if not files:
             raise ValueError("snapshot has no indexable files")
-        targets = self._select_targets(job, mode, job_cfg, files)
+        # CR-117: incremental-review experiment — equivalent base/head
+        # revisions; the incremental arm targets ONLY changed paths vs the
+        # baseline snapshot and declares the baseline for the historical
+        # fingerprint stage. The full-rerun arm reviews the same head
+        # snapshot completely.
+        incremental = None
+        if job_cfg.get("incremental_review"):
+            if not job.get("baseline_snapshot_id"):
+                prev = self.db.query_one(
+                    "SELECT id FROM snapshots WHERE repo_id = ? AND id < ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (job["repo_id"], snapshot_id))
+                if prev:
+                    self.db.update("jobs", job_id,
+                                   {"baseline_snapshot_id": prev["id"]})
+                    job["baseline_snapshot_id"] = prev["id"]
+            if job.get("baseline_snapshot_id"):
+                changed = self._changed_paths(job, files)
+                incremental = {"baseline_snapshot_id": job["baseline_snapshot_id"],
+                               "changed_files": len(changed),
+                               "total_files": len(files),
+                               "historical_comparison": True}
+                targets = changed
+        if incremental is None:
+            targets = self._select_targets(job, mode, job_cfg, files)
         self.coverage.initialize(job_id, snapshot_id, self.snap)
         stage_data = {
             "mode": mode.key, "mode_name": mode.name,
@@ -167,6 +192,7 @@ class AuditEngine:
             "job_cfg": job_cfg,
             "provider": job_cfg.get("provider") or self.manager.default_provider_name(),
             "model": job_cfg.get("model"),
+            "incremental": incremental,
         }
         self._checkpoint_set(job_id, checkpoint, "prepare", stage_data)
         self.events.publish(job_id, "info",
@@ -248,10 +274,25 @@ class AuditEngine:
             stage_results.append(result.to_dict())
             # CR-041: durable execution provenance — verification corroboration
             # requires a recorded successful run of the identified analyzer
+            # CR-127: the OBSERVED containment tier actually used for
+            # THIS analyzer execution — derived from the same resolution
+            # the executor applied, never from requested configuration.
+            try:
+                from coderaven.analyzers.registry import _resolve_containment, get as _get_analyzer
+
+                allow_weak = bool(getattr(
+                    self.cfg.testing, "allow_weak_sandbox", False))
+                inst_cls = _get_analyzer(analyzer_id)
+                tier = None
+                if inst_cls is not None:
+                    inst = inst_cls()
+                    tier = _resolve_containment(inst, allow_weak)[0]
+            except Exception:
+                tier = None
             self.db.insert("analyzer_runs", {
                 "job_id": job_id, "analyzer_id": analyzer_id,
                 "status": result.status, "finding_count": result.finding_count,
-                "ts": time.time()})
+                "containment": tier, "ts": time.time()})
             if result.status == "completed":
                 covered = [f["path"] for f in files if self._analyzer_covers(analyzer_id, f)]
                 self.coverage.record_analyzer(job_id, covered, analyzer_id)
@@ -265,6 +306,8 @@ class AuditEngine:
                 fnd.dedup_key = finding_dedup_key(fnd)
                 self.db.insert("findings", {**finding_row(fnd), "job_id": job_id,
                                             "snapshot_id": snapshot_id,
+                                            "finding_fingerprint": self.fingerprint_for(
+                                                snapshot_id, fnd.to_dict()),
                                             "created_at": time.time(), "updated_at": time.time()})
                 kept += 1
             if kept:
@@ -289,6 +332,34 @@ class AuditEngine:
             return inst.applicable([file_rec])
         except Exception:
             return False
+
+    def _enclosing_symbol(self, snapshot_id: int, finding: dict) -> dict | None:
+        """Nearest enclosing indexed symbol for a finding location (CR-101):
+        the fingerprint uses symbol identity, never absolute line numbers."""
+        line = finding.get("line_start") or 0
+        path = (finding.get("file_path") or "").replace("\\", "/")
+        if not path:
+            return None
+        try:
+            row = self.db.query_one(
+                "SELECT name, qualified_name, kind, line_start, line_end FROM symbols "
+                "WHERE snapshot_id = ? AND file_path = ? AND line_start IS NOT NULL "
+                "AND line_start <= ? ORDER BY line_start DESC LIMIT 1",
+                (snapshot_id, path, line if line else 10**9))
+            return dict(row) if row else None
+        except Exception:
+            return None
+
+    def fingerprint_for(self, snapshot_id: int, finding: dict) -> str | None:
+        """CR-101: stable finding fingerprint (path + symbol + family + rule +
+        normalized evidence); stored alongside the finding for cross-snapshot
+        comparison and incremental review."""
+        try:
+            from coderaven.audit.fingerprint import finding_fingerprint
+
+            return finding_fingerprint(finding, self._enclosing_symbol(snapshot_id, finding))
+        except Exception:
+            return None
 
     # ------------------------------------------------------- AI analysis stage
     async def _stage_ai_analysis(self, job_id: int, checkpoint: dict, cancel: asyncio.Event) -> None:
@@ -360,7 +431,23 @@ class AuditEngine:
             return
         targets = prep["targets"]
         task_prompt = self._task_prompt(prep["mode_description"], job_cfg)
-        per_role = self._per_role_paths(prep["agents"], targets)
+        # CR-106: adaptive planning is part of audit initialization — the
+        # resolved profile and work plan are PERSISTED before any role runs.
+        from coderaven.agents.profiles import production_plan, resolve_profile
+
+        profile_key, profile = resolve_profile(job_cfg, self.cfg.audit,
+                                               prep.get("mode") or job.get("mode") or "")
+        plan = production_plan(self.db, job["snapshot_id"], prep["agents"],
+                               profile_key, job_cfg, targets)
+        checkpoint.setdefault("stage_data", {})["adaptive_plan"] = plan
+        self._checkpoint_set(job_id, checkpoint, "adaptive_plan", plan)
+        self.events.publish(job_id, "info",
+                            f"review profile {profile.title}: agents "
+                            f"[{', '.join(plan['agents'])}] scope={plan['scope']}",
+                            stage="ai_analysis",
+                            data={"plan": plan})
+        effective_agents = plan["agents"]
+        per_role = self._per_role_paths(effective_agents, targets)
         # CR-039: persist the expected role-by-file work-unit matrix BEFORE
         # execution so qualification validates actual work against the plan
         expected_role_work = [{"role": r, "paths": list(ps)}
@@ -379,18 +466,30 @@ class AuditEngine:
         # audit via the context manager — every task spawned inside inherits
         # exactly this job's authorization; no other job can overwrite or
         # clear it, and job completion/cancellation cannot either.
+        # CR-106: declare the authorized model set BEFORE execution — the
+        # configured same-provider classification model (task routing) is
+        # pre-authorized here or routing is refused later, fail closed.
+        _allowed_models = None
+        if getattr(self.cfg.audit, "adaptive_routing", False):
+            _pcfg = next((p for p in self.manager.config.providers
+                          if p.name == provider_name), None)
+            _cls = getattr(_pcfg, "classification_model", None) if _pcfg else None
+            if _cls and _cls != prep.get("model"):
+                _allowed_models = [_cls]
         with self.manager.inference_context(
                 job_key=f"job:{job_id}", provider=provider_name,
                 model=prep.get("model"),
                 allow_external=bool(job_cfg.get("allow_external_inference")),
                 trusted_lan=getattr(self.manager.config.audit, "trusted_lan_endpoints", []),
-                scope="audit"):
+                scope="audit",
+                allowed_models=_allowed_models):
             result = await self.orchestrator.run_roles(
-                prep["agents"], job_id, job["snapshot_id"], job["repo_id"], targets,
+                effective_agents, job_id, job["snapshot_id"], job["repo_id"], targets,
                 prep["mode_description"], task_prompt, cancel,
                 per_role_paths=per_role or None,
                 provider_name=provider_name, model=prep.get("model"),
-                work_state=work_state, checkpoint_cb=_persist_work)
+                work_state=work_state, checkpoint_cb=_persist_work,
+                job_cfg=job_cfg)
         result["skipped"] = bool(result.get("roles") == {})
         result["work_state"] = {k: {"completed": len(v.get("completed", [])),
                                     "failed": v.get("failed", []),
@@ -457,6 +556,46 @@ class AuditEngine:
                                                            "runs": [r.to_dict() for r in results]})
 
     # ------------------------------------------------------ verification stage
+    async def _prefilter(self, job_id: int, checkpoint: dict,
+                         candidates: list) -> dict:
+        """Phase 4.2: run the staged filter over verification candidates.
+        Returns the checkpoint record (without the full decision list, which
+        stays in the checkpoint only) and publishes per-stage exclusion
+        events so no filtering decision is silent."""
+        from coderaven.audit.filtering import FindingFilterPipeline
+
+        job = self._job(job_id)
+        snapshot_id = job["snapshot_id"]
+        valid_files = {f["path"] for f in self.snap.files(snapshot_id)}
+        try:
+            root = self.snap.snapshot_dir(snapshot_id)
+        except Exception:
+            root = None
+        full_rows = [self.db.query_one(
+            "SELECT * FROM findings WHERE id = ?", (r["id"],)) for r in candidates]
+        pipeline = FindingFilterPipeline(
+            valid_files, root,
+            verification_budget=getattr(self.cfg.audit, "verification_budget", None))
+        result = pipeline.run([dict(r) for r in full_rows if r])
+        excluded_ids = sorted(result.excluded_ids)
+        for decision in result.decisions:
+            if not decision.passed:
+                self.events.publish(
+                    job_id, "info",
+                    f"pre-filter [{decision.stage}]: {decision.finding_uid} "
+                    f"excluded — {decision.reason}",
+                    stage="prefilter", data={"decision": decision.to_dict()})
+        record = {"excluded": len(excluded_ids),
+                  "excluded_ids": excluded_ids,
+                  "deferred": len(result.deferred_budget),
+                  "deferred_ids": [d["id"] for d in result.deferred_budget],
+                  "deferred_uids": [d["uid"] for d in result.deferred_budget],
+                  "survivors": len(result.survivors),
+                  "summary": result.summary(),
+                  "decisions": [d.to_dict() for d in result.decisions]}
+        self._checkpoint_set(job_id, checkpoint, "prefilter", record)
+        return record
+
     async def _stage_verification(self, job_id: int, checkpoint: dict, cancel: asyncio.Event) -> None:
         prep = checkpoint["stage_data"]["prepare"]
         job_cfg = prep["job_cfg"]
@@ -469,14 +608,34 @@ class AuditEngine:
         rows = self.db.query(
             "SELECT id, severity, origin_type, uid FROM findings WHERE job_id = ? AND verification_json IS NULL",
             (job_id,))
-        targets = [r for r in rows if SEVERITY_RANK.get((r["severity"] or "low").lower(), 1) >= min_rank
-                   or r["origin_type"] == "ai"]
+        severity_candidates = [r for r in rows if SEVERITY_RANK.get((r["severity"] or "low").lower(), 1) >= min_rank
+                               or r["origin_type"] == "ai"]
+        # Phase 4.2: staged pre-verification filter — auditable, non-destructive.
+        # Excluded findings are never erased: they keep their stored status and
+        # remain visible in the findings interface and in release qualification.
+        prefilter = await self._prefilter(job_id, checkpoint, severity_candidates)
+        skip_ids = set(prefilter.get("excluded_ids", [])) | set(
+            prefilter.get("deferred_ids", []))
+        targets = [r for r in severity_candidates if r["id"] not in skip_ids]
         self.events.publish(job_id, "info",
                             f"verification: {len(targets)} finding(s) queued "
+                            f"after pre-filter "
+                            f"({prefilter.get('excluded', 0)} excluded, "
+                            f"{prefilter.get('deferred', 0)} deferred by budget) "
                             f"(provider available: {bool(self.manager.providers)})",
-                            stage="verification")
+                            stage="verification",
+                            data={"prefilter": {k: v for k, v in prefilter.items()
+                                                if k != "decisions"}})
         verified = {"confirmed": 0, "refuted": 0, "inconclusive": 0, "unavailable": 0,
                     "pending": 0}
+        # CR-117: the verification experiment changes ONLY the declared
+        # variable — focused (investigation pack + adversarial critique)
+        # vs flat (plain prompt over the same evidence) — both through the
+        # real verifier and the same authorization.
+        verification_mode = (job_cfg.get("verification_mode")
+                             or getattr(self.cfg.audit, "verification_mode",
+                                        "focused"))
+        verified["mode"] = verification_mode
         # CR-037: verification inference runs under ITS OWN job-scoped context
         _authz_cm = self.manager.inference_context(
             job_key=f"job:{job_id}", scope="verification",
@@ -492,7 +651,9 @@ class AuditEngine:
                     break
                 processed += 1
                 try:
-                    status = await self.verifier.verify_finding(row["id"], cancel)
+                    status = await self.verifier.verify_finding(
+                        row["id"], cancel,
+                        focused=(verification_mode != "flat"))
                     bucket = status if status in ("verified_defect", "false_positive", "disputed_finding",
                                                   "inconclusive", "requires_human_review") else "unavailable"
                     verified[bucket] = verified.get(bucket, 0) + 1
@@ -515,30 +676,94 @@ class AuditEngine:
 
     # -------------------------------------------------------------- dedup stage
     async def _stage_dedup(self, job_id: int, checkpoint: dict, cancel) -> None:
+        prep = (checkpoint.get("stage_data") or {}).get("prepare") or {}
+        job_cfg = prep.get("job_cfg") or {}
+        merge_strategy = (job_cfg.get("merge_strategy")
+                          or getattr(self.cfg.audit, "merge_strategy", "layered"))
         rows = self.db.query(
             "SELECT * FROM findings WHERE job_id = ? ORDER BY "
             "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
             "WHEN 'low' THEN 3 ELSE 4 END, id", (job_id,))
         seen: dict[str, dict] = {}
         merged = 0
+        merged_by_key = 0
+        merged_by_similarity = 0
         for row in rows:
             fnd = dict(row)
             key = fnd.get("dedup_key") or finding_dedup_key(_row_to_finding(fnd))
             prior = seen.get(key)
-            if prior and merge_duplicate(prior, _row_to_finding(fnd)):
-                self.db.execute(
-                    "DELETE FROM findings WHERE id = ?", (fnd["id"],))
-                self.db.execute(
-                    "UPDATE findings SET merged_count = merged_count + 1, "
-                    "evidence = COALESCE(evidence, '') || ? WHERE id = ?",
-                    ("\n\n[Merged duplicate evidence from another report]\n" + (fnd.get("evidence") or ""), prior["id"]))
-                merged += 1
-            else:
-                seen[key] = fnd
-        self._checkpoint_set(job_id, checkpoint, "dedup", {"merged": merged,
-                                                           "unique": len(seen)})
-        self.events.publish(job_id, "info", f"deduplication: {merged} duplicate(s) merged",
+            if prior:
+                exact_key = bool(prior.get("dedup_key") and fnd.get("dedup_key")
+                                 and prior["dedup_key"] == fnd["dedup_key"])
+                if exact_key or (merge_strategy != "legacy"
+                                 and merge_duplicate(prior, _row_to_finding(fnd))):
+                    # CR-117: legacy arm merges on exact identity only; the
+                    # layered arm uses the full conservative algorithm.
+                    strategy = "exact_key" if exact_key else "similarity"
+                    if strategy == "exact_key":
+                        merged_by_key += 1
+                    else:
+                        merged_by_similarity += 1
+                    # CR-102: merge provenance — the merged finding's origin
+                    # (agent/tool/type) and evidence are retained in an
+                    # append-only table; nothing about the merged report is
+                    # silently lost
+                    self.db.insert("finding_merges", {
+                        "job_id": job_id, "survivor_uid": prior.get("uid"),
+                        "merged_uid": fnd.get("uid"),
+                        "origin_agent": fnd.get("origin_agent"),
+                        "origin_tool": fnd.get("origin_tool"),
+                        "origin_type": fnd.get("origin_type"),
+                        "strategy": strategy,
+                        "evidence": fnd.get("evidence"),
+                        "merged_at": time.time()})
+                    self.db.execute(
+                        "DELETE FROM findings WHERE id = ?", (fnd["id"],))
+                    self.db.execute(
+                        "UPDATE findings SET merged_count = merged_count + 1, "
+                        "evidence = COALESCE(evidence, '') || ? WHERE id = ?",
+                        ("\n\n[Merged duplicate evidence from another report]\n" + (fnd.get("evidence") or ""), prior["id"]))
+                    merged += 1
+                    continue
+            seen[key] = fnd
+        self._checkpoint_set(job_id, checkpoint, "dedup", {
+            "merged": merged, "unique": len(seen),
+            "strategy": merge_strategy,
+            "merged_by_key": merged_by_key, "merged_by_similarity": merged_by_similarity})
+        self.events.publish(job_id, "info",
+                            f"deduplication: {merged} duplicate(s) merged "
+                            f"({merged_by_key} exact-key, {merged_by_similarity} similarity-validated)",
                             stage="dedup")
+
+    async def _stage_historical(self, job_id: int, checkpoint: dict, cancel) -> None:
+        """CR-114: stable-fingerprint historical comparison against the
+        baseline snapshot. Runs when the job declares baseline_snapshot_id;
+        classifications are persisted in the checkpoint and surfaced via the
+        API. Findings without fingerprints (pre-1.1.0 rows) are matched
+        conservatively; none are silently resolved."""
+        from coderaven.audit.historical import compare_findings
+
+        job = self._job(job_id)
+        baseline_id = job.get("baseline_snapshot_id")
+        if not baseline_id:
+            self._checkpoint_set(job_id, checkpoint, "historical",
+                                 {"skipped": "no baseline snapshot"})
+            return
+        current = [dict(r) for r in self.db.query(
+            "SELECT uid, title, severity, status, category, file_path, "
+            "line_start, evidence, finding_fingerprint FROM findings "
+            "WHERE snapshot_id = ?", (job["snapshot_id"],))]
+        previous = [dict(r) for r in self.db.query(
+            "SELECT uid, title, severity, status, category, file_path, "
+            "line_start, evidence, finding_fingerprint FROM findings "
+            "WHERE snapshot_id = ? ORDER BY id DESC LIMIT 500", (baseline_id,))]
+        comparison = compare_findings(previous, current)
+        self._checkpoint_set(job_id, checkpoint, "historical", comparison)
+        self.events.publish(job_id, "info",
+                            f"historical comparison vs snapshot {baseline_id}: "
+                            + ", ".join(f"{k}={v}" for k, v in
+                                        comparison["counts"].items()),
+                            stage="historical", data={"counts": comparison["counts"]})
 
     # ------------------------------------------------- coverage finalize stage
     async def _stage_coverage_finalize(self, job_id: int, checkpoint: dict, cancel) -> None:

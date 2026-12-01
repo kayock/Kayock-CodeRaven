@@ -140,12 +140,12 @@ def test_pause_resume_roundtrip(ctx, sample_repo):
     job = run_job_sync(ctx, job_id)
     assert job["status"] == "paused"
     completed = json.loads(job["checkpoint_json"]).get("completed_stages", [])
-    assert len(completed) < 11, "should stop before all stages"
+    assert len(completed) < 12, "should stop before all stages"
     ctx.db.update("jobs", job_id, {"pause_requested": 0})
     job2 = run_job_sync(ctx, job_id)
     assert job2["status"] == "completed"
     stages2 = json.loads(job2["checkpoint_json"])["completed_stages"]
-    assert len(stages2) == 11 and stages2[:len(completed)] == completed
+    assert len(stages2) == 12 and stages2[:len(completed)] == completed
 
 
 def test_cancel_job(ctx, sample_repo):

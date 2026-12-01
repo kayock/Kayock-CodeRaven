@@ -95,7 +95,14 @@ class BaseProvider:
     async def chat(self, messages: list[Message], model: str, *,
                    temperature: float, max_tokens: int,
                    stream_cb: StreamCallback | None = None,
-                   cancel_event: asyncio.Event | None = None) -> LLMResponse:
+                   cancel_event: asyncio.Event | None = None,
+                   structured_request: dict | None = None) -> LLMResponse:
+        """``structured_request`` carries provider-native constrained-output
+        payload keys (e.g. Ollama ``{"format": schema}`` or OpenAI-compatible
+        ``{"response_format": {...}}``) shaped by capabilities.schema_to_
+        provider_payload. Providers that do not recognize the keys MUST
+        reject the request (the endpoint refuses — never a silent plain
+        generation) — Phase 3.1."""
         raise NotImplementedError
 
     async def test_connection(self) -> dict:

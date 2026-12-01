@@ -68,7 +68,8 @@ class RepairEngine:
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------ proposal
-    async def propose(self, finding_id: int, job_id: int, provider: str | None = None) -> int:
+    async def propose(self, finding_id: int, job_id: int, provider: str | None = None,
+                      patch_mode: str | None = None) -> int:
         """Generate a patch proposal for a finding; returns patch row id.
 
         CR-054: ask_json receives the CONFIGURED AGENT (the 1.0.3 code passed
@@ -102,13 +103,68 @@ class RepairEngine:
             try:
                 source = self.snap.file_content(finding["snapshot_id"],
                                                 finding["file_path"])
-                context = (f"Finding:\n{finding['title']}\n[{finding['severity']}] "
-                           f"{finding['explanation'] or ''}\n\n"
-                           f"Evidence:\n{finding['evidence'] or ''}\n\n"
-                           f"Current source of {finding['file_path']}:\n{source[:12000]}\n")
-                proposal, meta = await ask_json(
-                    agent, [agent_role_system_msg(agent), _user(context)],
-                    PatchProposal, max_attempts=2)
+                patch_mode = patch_mode or getattr(
+                    self.manager.config.audit, "patch_mode", "edit_spec")
+                strategy = "unified_diff"
+                if patch_mode == "edit_spec":
+                    # CR-107: production structured-edit generation. The model
+                    # returns a validated search-and-replace specification;
+                    # CodeRaven matches it strictly against the AUTHORIZED
+                    # snapshot and generates the unified diff deterministically.
+                    from coderaven.audit.patch_edits import (
+                        EditSpecModel,
+                        parse_edit_spec,
+                        validate_proposal_against_snapshot,
+                    )
+
+                    edit_context = (
+                        f"Finding:\n{finding['title']}\n[{finding['severity']}] "
+                        f"{finding['explanation'] or ''}\n\n"
+                        f"Evidence:\n{finding['evidence'] or ''}\n\n"
+                        f"Current source of {finding['file_path']}:\n{source[:12000]}\n\n"
+                        "Return a JSON edit specification: {\"file_path\", "
+                        "\"original\" (exact verbatim source to replace, copied "
+                        "from the file above), \"replacement\", "
+                        "\"explanation\", \"expected_behavior_change\", "
+                        "\"symbol\" (optional)}.")
+                    spec, meta = await ask_json(
+                        agent, [agent_role_system_msg(agent), _user(edit_context)],
+                        EditSpecModel, max_attempts=3)
+                    if spec is None:
+                        agent.finish_run("failed", "invalid edit specification after retries")
+                        run_closed = True
+                        raise RuntimeError(
+                            "model did not produce a valid edit specification after retries")
+                    proposal_obj = parse_edit_spec(spec.model_dump())
+                    snap_row = self.snap.get(finding["snapshot_id"])
+                    snapshot_files = {f["path"] for f in
+                                      self.snap.files(finding["snapshot_id"])}
+                    validation = validate_proposal_against_snapshot(
+                        proposal_obj, snapshot_files, source,
+                        snap_row["manifest_hash"] if snap_row else "")
+                    strategy = "structured_edit"
+                    edit_meta = {"strategy": strategy,
+                                 "match_line": validation["match_line"],
+                                 "validation_hash": validation["validation_hash"]}
+                    self.events.publish(finding.get("job_id"), "info",
+                                        "structured edit validated at line "
+                                        f"{edit_meta['match_line']}",
+                                        stage="repair", data=edit_meta)
+                    proposal = PatchProposal(
+                        root_cause=proposal_obj.explanation
+                        or finding.get("explanation") or "",
+                        files=[PatchFile(path=proposal_obj.file_path,
+                                         action="modify",
+                                         unified_diff=validation["unified_diff"])],
+                        compatibility_notes=proposal_obj.expected_behavior_change)
+                else:
+                    context = (f"Finding:\n{finding['title']}\n[{finding['severity']}] "
+                               f"{finding['explanation'] or ''}\n\n"
+                               f"Evidence:\n{finding['evidence'] or ''}\n\n"
+                               f"Current source of {finding['file_path']}:\n{source[:12000]}\n")
+                    proposal, meta = await ask_json(
+                        agent, [agent_role_system_msg(agent), _user(context)],
+                        PatchProposal, max_attempts=2)
                 if proposal is None:
                     agent.finish_run("failed", "invalid JSON after retries")
                     run_closed = True
@@ -146,6 +202,7 @@ class RepairEngine:
             "target_files": ",".join(p.path for p in proposal.files),
             "proposed_by": f"repair_agent({meta.get('attempts', 1)} attempt(s))",
             "patch_hash": validation_hash,
+            "patch_strategy": strategy,
             "created_at": time.time(),
         })
 

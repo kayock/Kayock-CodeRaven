@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -144,6 +145,196 @@ async def ask_json[T: BaseModel](agent, prompt_messages: list, schema: type[T], 
         meta["parse_ok"] = True
         meta["repair_used"] = attempt > 0
         return model_obj, meta
+    return None, meta
+
+
+# ============================================================================
+# 1.1.0 Phase 3.3: staged structured-output recovery with reliability
+# accounting. Pipeline per attempt: safe JSON extraction -> syntax
+# validation -> schema validation -> semantic validation -> TARGETED
+# correction prompt (distinct instructions for parse/schema/semantic
+# failures) -> bounded retries. Provider-native constrained decoding is used
+# when the capability probe established support. Original model responses
+# are preserved (truncated) for diagnostics. Nothing in the pipeline ever
+# invents code evidence or defect claims: a response that cannot be
+# validated stays failed.
+# ============================================================================
+
+CORRECTION_PARSE = (
+    "Your previous response was not parseable JSON.\n"
+    "Respond again with ONLY one valid JSON object matching the schema. "
+    "No prose, no markdown fences, no trailing commas."
+)
+CORRECTION_SCHEMA = (
+    "Your previous response was valid JSON but did NOT match the required "
+    "schema.\nSchema error: {error}\n"
+    "Respond again with ONLY a valid JSON object that matches the schema "
+    "exactly. Keep the same top-level keys."
+)
+CORRECTION_SEMANTIC = (
+    "Your previous response matched the schema but failed semantic "
+    "validation: {error}\n"
+    "Correct ONLY the noted problem; do not invent new content."
+)
+
+SEMANTIC_MAX_LEN = 500
+
+
+def semantic_validate(data: object, schema_name: str) -> str | None:
+    """Semantic validation beyond pydantic. Returns an error string or None.
+    Conservative: only check what is objectively checkable, never 'smell'."""
+    if not isinstance(data, dict):
+        return None
+    if schema_name == "BatchReport":
+        findings = data.get("findings")
+        if isinstance(findings, list):
+            for f in findings[:50]:
+                if isinstance(f, dict):
+                    cat = f.get("category")
+                    if isinstance(cat, str) and cat != cat.strip().lower():
+                        f["category"] = cat.strip().lower()
+            return None
+    if schema_name == "ExaminationReport":
+        examined = data.get("examined")
+        if isinstance(examined, list):
+            paths = [e.get("path") for e in examined if isinstance(e, dict)]
+            if len(paths) != len(set(paths)):
+                return "duplicate examined paths — one acknowledgement per path"
+    return None
+
+
+def record_structured_event(db, *, job_id, agent_role, schema_name, attempt,
+                            outcome, constrained, attempts_used, extra_tokens,
+                            error) -> None:
+    if db is None:
+        return
+    try:
+        db.insert("structured_events", {
+            "job_id": job_id, "agent_role": agent_role,
+            "schema_name": schema_name, "attempt": attempt,
+            "outcome": outcome, "constrained": 1 if constrained else 0,
+            "attempts_used": attempts_used,
+            "extra_tokens": int(extra_tokens or 0),
+            "error": (error or "")[:500], "created_at": time.time()})
+    except Exception:
+        pass
+
+
+def reliability_stats(db, *, job_id: int | None = None,
+                      schema_name: str | None = None) -> dict:
+    """Aggregate reliability metrics from structured_events (Phase 3.3 /
+    Phase 10). Undefined stays None when no events exist."""
+    where, params = [], []
+    if job_id is not None:
+        where.append("job_id = ?")
+        params.append(job_id)
+    if schema_name:
+        where.append("schema_name = ?")
+        params.append(schema_name)
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    try:
+        rows = db.query(
+            f"SELECT outcome, COUNT(*) AS n, COALESCE(SUM(extra_tokens), 0) AS tokens "  # nosec: internal constants + bound params
+            f"FROM structured_events {clause} GROUP BY outcome", params)
+    except Exception:
+        return {"events": 0}
+    counts = {r["outcome"]: r["n"] for r in rows}
+    total = sum(counts.values())
+    first = counts.get("first_pass", 0)
+    recovered = counts.get("recovered", 0)
+    failed = counts.get("failed", 0)
+    tokens = sum(r["tokens"] for r in rows)
+    valid = first + recovered
+    return {"events": total,
+            "first_pass": first,
+            "recovered": recovered,
+            "failed": failed,
+            "first_pass_rate": (first / total) if total else None,
+            "recovery_success_rate": (recovered / (total - first)) if total > first else None,
+            "final_failure_rate": (failed / total) if total else None,
+            "valid_rate": (valid / total) if total else None,
+            "extra_recovery_tokens": tokens}
+
+
+async def request_structured[T: BaseModel](agent, messages: list, schema: type[T], *,
+                             schema_name: str = "response",
+                             max_attempts: int = 3,
+                             constrained: bool = False,
+                             constrained_payload: dict | None = None,
+                             db=None, job_id: int | None = None,
+                             ) -> tuple[T | None, dict]:
+    """Staged structured-output request with bounded recovery.
+
+    Returns (validated_model | None, meta). meta carries: attempts, outcome
+    (first_pass/recovered/failed), constrained, extra_tokens, raw responses
+    (truncated), per-stage errors. The event is persisted to
+    structured_events when ``db`` is supplied."""
+    meta: dict = {"attempts": 0, "outcome": "failed", "constrained": constrained,
+                  "parse_ok": False, "raw_responses": [], "stage_errors": [],
+                  "extra_tokens": 0}
+    last_error: str | None = None
+    correction = None
+    outcome = "failed"
+    for attempt in range(max_attempts):
+        meta["attempts"] = attempt + 1
+        msgs = list(messages)
+        if attempt > 0 and last_error:
+            msgs.append(Message("assistant", "(previous invalid response omitted)"))
+            msgs.append(Message("user", correction or RETRY_INSTRUCTION.format(
+                error=last_error)))
+        try:
+            if constrained and constrained_payload:
+                response = await agent.complete_constrained(
+                    msgs, structured_request=constrained_payload)
+            else:
+                response, _u = await agent.complete(msgs)
+        except Exception as exc:
+            meta["provider_error"] = str(exc)
+            raise
+        text = (response.content or "")
+        meta["raw_responses"].append(text[:2000])
+        meta["extra_tokens"] += int(response.completion_tokens or 0)
+        data = parse_structured(text)
+        if data is None:
+            last_error = "response was not parseable JSON"
+            meta["stage_errors"].append(last_error)
+            correction = CORRECTION_PARSE
+            continue
+        model_obj = validate_model(data, schema)
+        if model_obj is None:
+            try:
+                schema.model_validate(data)
+            except ValidationError as exc:
+                last_error = str(exc.errors()[:3])[:500]
+            meta["stage_errors"].append(f"schema: {last_error}")
+            correction = CORRECTION_SCHEMA.format(error=last_error)
+            continue
+        sem_err = semantic_validate(data, schema_name)
+        if sem_err:
+            last_error = sem_err[:SEMANTIC_MAX_LEN]
+            meta["stage_errors"].append(f"semantic: {sem_err[:200]}")
+            correction = CORRECTION_SEMANTIC.format(error=last_error)
+            continue
+        meta["parse_ok"] = True
+        outcome = "first_pass" if attempt == 0 else "recovered"
+        meta["outcome"] = outcome
+        record_structured_event(db, job_id=job_id,
+                                agent_role=getattr(getattr(agent, "role", None),
+                                                   "key", None),
+                                schema_name=schema_name, attempt=meta["attempts"],
+                                outcome=outcome, constrained=constrained,
+                                attempts_used=meta["attempts"],
+                                extra_tokens=meta["extra_tokens"],
+                                error=None)
+        return model_obj, meta
+    record_structured_event(db, job_id=job_id,
+                            agent_role=getattr(getattr(agent, "role", None),
+                                               "key", None),
+                            schema_name=schema_name, attempt=meta["attempts"],
+                            outcome=outcome, constrained=constrained,
+                            attempts_used=meta["attempts"],
+                            extra_tokens=meta["extra_tokens"],
+                            error=(meta["stage_errors"] or ["unspecified"])[-1])
     return None, meta
 
 

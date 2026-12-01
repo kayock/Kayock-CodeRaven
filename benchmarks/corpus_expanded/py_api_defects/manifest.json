@@ -1,0 +1,32 @@
+{
+  "name": "py_api_defects",
+  "split": "development",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d09",
+      "category": "authentication",
+      "file": "api.py",
+      "title_contains": "login",
+      "note": "accepts any non-empty credentials",
+      "line": 7
+    },
+    {
+      "id": "py-d10",
+      "category": "authorization",
+      "file": "api.py",
+      "title_contains": "admin",
+      "note": "client-controlled authorization",
+      "line": 12
+    },
+    {
+      "id": "py-d11",
+      "category": "authorization",
+      "file": "api.py",
+      "title_contains": "settings",
+      "note": "missing ownership check",
+      "line": 20
+    }
+  ]
+}

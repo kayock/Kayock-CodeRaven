@@ -1,5 +1,126 @@
 # Changelog
 
+## 1.1.5 — remaining experimental-integrity repairs
+
+Station qualification of 1.1.4 confirmed three remaining defects in the
+existing production architecture. No new features or alternative
+qualification implementations were introduced.
+
+- Behavioral patch regression detection now compares **failing test
+  identities**, not failure counts. A newly failing test cannot be
+  concealed by an unrelated corrected failure.
+- Specialized experiment provenance records model quantization (when the
+  endpoint reports it), the actual review profile, and containment from
+  the testing configuration and oracle executions. Missing required
+  evidence refuses definitive qualification.
+- Experimental configuration comparison uses the **union** of effective
+  configuration keys. A field present in only one record is an
+  unexplained difference and is refused.
+
+## 1.1.4 — final experimental integrity repairs (CR-132…CR-138)
+
+Stabilization release: no new features, agents, algorithms or
+infrastructure. The authoritative qualification architecture from 1.1.3 is
+preserved and hardened.
+
+- CR-132: equivalence now compares the COMPLETE normalized effective
+  experimental configuration — every supported switch (constrained_output,
+  response_mode, merge_strategy, patch_mode, incremental_review,
+  retrieval_context, graph_context, review_profile, verification_mode)
+  with its production default substituted when absent, plus every
+  additional provenance key both records carry. New configuration fields
+  cannot silently bypass enforcement. The reproduced four-trial scenario
+  now rejects the incompatible baseline trial and reports
+  statistically_insufficient with improvement None — never a qualified
+  0.70 baseline mean.
+- CR-133: capability-specific activation contracts (ACTIVATION_CONTRACTS).
+  The arms' OBSERVED execution summaries must establish the experimental
+  difference — baseline arm recorded the capability ZERO times, modified
+  arm actually executed it, strategies/modes differ where applicable.
+  Evidence must be bound to the trial's execution; unrelated-job evidence
+  is rejected. Zero-execution arms, identical behavior and
+  config-only differences refuse the capability comparison; raw
+  measurements stay as labelled diagnostics.
+- CR-134: behavioral repair now requires an EXECUTED before/after
+  behavioral oracle through the production sandbox (run_sandboxed), with
+  honest outcome classification and the applied containment tier recorded
+  per execution. Source-text disappearance, evidence removal, diffs, hash
+  identity, application success or syntax validity NEVER establish
+  repair. Cosmetic renames keep the oracle failing; deletions break
+  collection; regressions are detected by failure-count comparison; cases
+  without an oracle stay explicitly unresolved.
+- CR-135: the evaluator-private patch engine (_apply_patch_text /
+  str.replace) is REMOVED. The evaluation path exercises the PRODUCTION
+  RepairEngine workflow: propose (structured validation + integrity hash)
+  → authorized apply (integrity revalidation, disposable staging,
+  git-apply with result checking) → syntax check → behavioral oracle.
+  Ambiguous anchors are refused by the production snapshot validation;
+  the original repository is never modified.
+- CR-136: complete specialized measurement contracts — patch/incremental
+  trials carry the immutable manifest identity, experiment type,
+  completed-case identities, effective configuration, corpus content
+  hash, repo/snapshot bindings, scorer version, execution tier from
+  trusted records, activation binding, completion status and failure
+  reasons. Execution tier is derived from agent-run records (genuine)
+  or honestly "unknown" — never hardcoded.
+- CR-137: honest execution-tier vocabulary (genuine / protocol_fixture /
+  deterministic_only / mixed / not_applicable / unknown) with
+  normalization of legacy labels; benchmark records derive the tier from
+  execution records (AI track "genuine" only when agent inference records
+  exist for the run's jobs). Unknown tiers never qualify or compare.
+- CR-138: containment observations bind to THIS benchmark run's execution
+  records only (execution_job_ids), with per-analyzer bindings
+  (job/case/status/tier); the unbounded `ORDER BY id DESC LIMIT 200`
+  query is gone. The deterministic track reports its actual in-process
+  tier — never the registry resolution. Concurrent runs and resumed runs
+  cannot see each other's evidence; requested containment without
+  execution stays unknown.
+- Fixed: fixture provider leak in the CR-135 integration tests (the
+  session-scoped manager must be restored after each test — a leaked
+  provider made later benchmark tests execute real AI jobs against the
+  dead fixture endpoint).
+- 1.1.3 test updates: three obsolete evaluator-private patch-engine tests
+  removed with the engine; 1.1.3-era records updated to arm-honest
+  activation evidence and the strict tier semantics; new
+  tests/test_cr132_138.py covers every mandated regression.
+
+## 1.1.3 — experimental integrity and final stabilization
+- New: coderaven/benchmarks/qualification.py — the single authoritative
+  experimental qualification system (manifest, policy, trial, group,
+  experiment, outcome).
+- New: coderaven/audit/sync.py — production-safe synchronous job
+  execution; production no longer imports tests.conftest (CR-130).
+- CR-124: every ablation trial qualified; rejected trials never enter
+  aggregates; statistically_insufficient distinguished from negative
+  results; activation evidence required.
+- CR-125: within-group + between-group validation boundaries; identical
+  arms cannot establish improvements; documented seed variation supported.
+- CR-126: equivalence matrix and all consumers route through the single
+  validator; API guard strips unqualified improvements.
+- CR-127: observed containment from execution records (migration 35);
+  requested/observed/refused/failed/nonapplicable separated; fixture never
+  labelled kernel enforcement.
+- CR-128: manifest-driven patch evaluation with disposable application,
+  behavioral validation and regression assessment; original repos never
+  modified; patch hash = identity only.
+- CR-129: experiment-specific measurement contracts (detection / patch /
+  incremental); undefined metrics stay undefined.
+- CR-131: normalized retrieval switches; disabled switches can no longer
+  be recorded as enabled; requested vs executed recorded separately.
+- Fixed: 1.1.2 archive omitted corpus fixture sources (restored).
+- Fixed: `coderaven/__init__.py` still declared `__version__ = "1.0.10"`
+  while VERSION said 1.1.3 — caught by the package-readiness gate (health
+  endpoint reported the stale version); now consistent.
+- Fixed: test-isolation defect in single-run order (lifespan-entering
+  tests left the global context closed; bare-TestClient API tests then
+  served a stale connection) — the affected tests drive the real lifespan.
+- Lint baseline: intentionally-defective corpus fixtures are exempt from
+  lint mutation (content hashes are benchmark identity).
+- Full regression, single uninterrupted run: 756 collected / 746 passed /
+  10 skipped / 0 failed / 0 error.
+
+## 1.1.2 — benchmark integrity and stabilization
+
 ## 1.0.10 — 2026-11-30 (qualification harness + Station operational)
 
 Fixes CR-092…CR-093 from the tenth independent inspection plus operational
@@ -517,3 +638,29 @@ Initial release.
 - Test suite: 105 tests covering security boundaries, ingestion, analyzers,
   provider protocols, audit lifecycle, coverage, reports, API, sandbox,
   qualification, benchmarks, and GitHub consent gates.
+
+
+# Changelog — 1.1.1 (2026-12-01)
+
+## Production integration and correctness (CR-104…CR-115)
+- CR-104 capability probing under job authorization; classified outcomes;
+  config-aware cache. Integration: real-audit fixture tests.
+- CR-105 compact schemas wired into production agents (response_mode), safe
+  assembly, reliability recording; comprehensive mode preserved.
+- CR-106 adaptive profiles/plans persisted per audit; same-provider
+  classification routing pre-authorized; explicit agents preserved.
+- CR-107 structured edit specs drive RepairEngine.propose; per-request and
+  config fallback; strategy + validation hash persisted.
+- CR-108 retrieval context + bounded investigation in reviewer workflow.
+- CR-109 union aggregate recall everywhere; legacy double counting removed.
+- CR-110 corpus sanitization + automated leakage checks (both corpora).
+- CR-111 genuine ablation runner: both arms execute; honest statuses.
+- CR-112 strict comparison equivalence with declared variables + reasons.
+- CR-113 immutable benchmark run configuration + resume binding (migration 33).
+- CR-114 fingerprint-based historical comparison stage + API.
+- CR-115 checkpoints/progress docs updated from source.
+- Dashboard: six new Intelligence views wired to production endpoints.
+- Independent audit finding fixed: bipartite matcher used-left invariant
+  (one claim can no longer satisfy two ground-truth defects).
+
+Migrations 29-33. No security boundary weakened; no new external dependency.

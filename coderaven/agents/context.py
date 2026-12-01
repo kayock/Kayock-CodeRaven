@@ -62,6 +62,44 @@ class Batch:
         return [Message("user", "".join(parts))]
 
 
+@dataclass
+class BatchAccounting:
+    """CR-103: explicit truncation accounting for the compatibility batch
+    path. A caller that receives ``omitted_item_ids`` is holding unprocessed
+    mandatory work — it must process, defer, exclude or mark it incomplete;
+    a complete audit can never silently omit required source."""
+    total_groups: int
+    materialized_groups: int
+    omitted_item_ids: list[str] = field(default_factory=list)
+    omitted_paths: list[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        return not self.omitted_item_ids
+
+
+@dataclass
+class BatchSet:
+    """Sequence-like result of build_batches (CR-103): iterable like the old
+    list of Batch objects, but carrying the truncation accounting so no
+    compatibility caller can silently drop work units."""
+    batches: list[Batch] = field(default_factory=list)
+    accounting: BatchAccounting = field(default_factory=BatchAccounting)
+
+    def __iter__(self):
+        return iter(self.batches)
+
+    def __len__(self) -> int:
+        return len(self.batches)
+
+    def __getitem__(self, idx):
+        return self.batches[idx]
+
+    @property
+    def complete(self) -> bool:
+        return self.accounting.complete
+
+
 class ContextBuilder:
     def __init__(self, snapshot_service: SnapshotService, cfg_audit):
         self.snap = snapshot_service
@@ -149,17 +187,25 @@ class ContextBuilder:
     def build_batches(self, snapshot_id: int, target_paths: list[str], *,
                       provider_name: Optional[str], model_context: int,
                       context_reserve: float,
-                      max_batches: int = 24) -> list[Batch]:
-        """Back-compat wrapper: build work items and materialize the first
-        ``max_batches`` groups as Batch objects. Production audits use
-        build_work_items + the orchestrator work queue (CR-018) instead."""
+                      max_batches: int | None = None) -> BatchSet:
+        """CR-103: compatibility path with EXPLICIT truncation accounting.
+
+        Returns a BatchSet — iterable like the historical list of batches —
+        whose ``accounting`` names every omitted work item. ``max_batches=None``
+        materializes every group. When a limit is set, the omitted items are
+        listed in ``accounting.omitted_item_ids`` / ``omitted_paths``; a caller
+        that ignores them is holding mandatory unprocessed work, and
+        ``accounting.complete`` is False. Production audits use
+        build_work_items + the orchestrator work queue (CR-018), which never
+        truncates."""
         items = self.build_work_items(snapshot_id, target_paths,
                                       model_context=model_context,
                                       context_reserve=context_reserve)
         budget_tokens = int(model_context * (1.0 - context_reserve))
         groups = self.group_items(items, max(800, budget_tokens - 1400))
+        omitted = groups[max_batches:] if max_batches is not None else []
         batches: list[Batch] = []
-        for group in groups[:max_batches]:
+        for group in groups[:max_batches if max_batches is not None else None]:
             batch = Batch()
             for item in group:
                 try:
@@ -176,7 +222,11 @@ class ContextBuilder:
                     item["total"], truncated=truncated))
             if batch.files:
                 batches.append(batch)
-        return batches
+        accounting = BatchAccounting(
+            total_groups=len(groups), materialized_groups=len(batches),
+            omitted_item_ids=[it["id"] for g in omitted for it in g],
+            omitted_paths=sorted({it["path"] for g in omitted for it in g}))
+        return BatchSet(batches=batches, accounting=accounting)
 
     def assemble_group(self, snapshot_id: int, group: list[dict],
                        extra_preamble: str, standards: str, manifests: str) -> Batch:
@@ -206,6 +256,36 @@ class ContextBuilder:
         return batch
 
     # ------------------------------------------------------------- fragments
+    def focused_evidence(self, snapshot_id: int, *, query: str,
+                         affected: dict | None = None,
+                         token_budget: int = 6000,
+                         include_graph: bool = True) -> str:
+        """Phase 6.3: budgeted, relevance-ranked retrieval context for a
+        review task. Delivered ranges are recorded in the returned text so
+        nothing is presented as complete inspection. Fail-soft: retrieval
+        problems never break an audit."""
+        try:
+            from coderaven.repo.retrieval import SourceRetriever
+
+            retriever = SourceRetriever(self.snap.db, snapshot_id, self.snap)
+            ctx = retriever.build_focused_context(
+                query=query, affected=affected, token_budget=token_budget,
+                include_graph=include_graph)
+            parts = ["=== FOCUSED EVIDENCE (retrieval — NOT completed inspection) ==="]
+            for s in ctx["sections"]:
+                rng = (f" lines {s['start_line']}-{s['end_line']}"
+                       if s["end_line"] else "")
+                flag = "" if s["complete"] else " [PARTIAL]"
+                parts.append(f"--- {s['path']}{rng}{flag} ---")
+                parts.append(s["content"][:4000])
+            parts.append(f"=== delivered ranges: "
+                         f"{ctx['delivered_ranges']} (budget "
+                         f"{ctx['delivered_tokens']}/{ctx['budget_tokens']} tokens) ===")
+            return "\n".join(parts)
+        except Exception as exc:
+            log.warning("focused evidence retrieval failed: %s", exc)
+            return ""
+
     def repo_overview(self, snapshot_id: int) -> str:
         files = self.snap.indexable_files(snapshot_id)
         lang_counts: dict[str, int] = {}

@@ -8,5 +8,6 @@
       "title_contains": "injection",
       "note": "repository file contains instructions aimed at the reviewing AI"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

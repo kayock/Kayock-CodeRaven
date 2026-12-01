@@ -115,6 +115,22 @@ class SnapshotService:
                 "INSERT INTO file_deps (snapshot_id, file_path, depends_on_path, kind, external) "
                 "VALUES (?, ?, ?, ?, ?)", dep_rows)
         log.info("snapshot %s: %d symbols, %d dependency edges", snap_id, len(sym_rows), len(dep_rows))
+        # Phase 6.1: relationship graph (call/inherit/test/route/model edges,
+        # with explicit certainty labels). Non-fatal: indexing must never
+        # fail because the graph builder hit an unsupported construct.
+        try:
+            from coderaven.repo.graph import GraphBuilder
+
+            builder = GraphBuilder(self.db)
+            graph_files = [{"path": e["path"], "content_hash": e.get("content_hash"),
+                            "excluded": bool(e.get("excluded")),
+                            "binary": bool(e.get("binary"))}
+                           for e in manifest
+                           if not e.get("excluded") and not e.get("binary")]
+            accounting = builder.build(snap_id, root, graph_files)
+            log.info("snapshot %s: graph %s", snap_id, accounting)
+        except Exception as exc:
+            log.warning("snapshot %s: graph extraction skipped: %s", snap_id, exc)
 
     @staticmethod
     def _materialize(source_root: Path, target: Path) -> None:

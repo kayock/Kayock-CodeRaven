@@ -8,5 +8,6 @@
       "title_contains": "race",
       "note": "unsynchronized counter['value'] += 1 across threads"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

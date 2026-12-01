@@ -26,10 +26,14 @@ def test_health(client):
 
 
 def test_system_status(client):
+    from coderaven import __version__
+
     r = client.get("/api/system/status")
     assert r.status_code == 200
     data = r.json()
-    assert data["version"] == "1.0.10"
+    # the API must report the application version constant, never a
+    # stale pinned literal (this test previously hard-coded "1.0.10")
+    assert data["version"] == __version__
     assert "disk" in data and "providers" in data
 
 

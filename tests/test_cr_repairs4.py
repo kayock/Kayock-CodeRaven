@@ -41,7 +41,7 @@ def _inject_fixture_provider(ctx, response_json, url="https://api.example.com/v1
 
     async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                    cancel_event=None, max_retries=2, expected_job_key=None,
-                   expected_snapshot_id=None):
+                   expected_snapshot_id=None, structured_request=None):
         return LLMResponse(content=response_json, model=model, provider="fixt",
                            prompt_tokens=10, completion_tokens=10)
 
@@ -706,7 +706,7 @@ class TestStandaloneWorkflows:
 
         async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                  cancel_event=None, max_retries=2, expected_job_key=None,
-                 expected_snapshot_id=None):
+                 expected_snapshot_id=None, structured_request=None):
             return LLMResponse(content=response_json, model=model, provider="fixt",
                                prompt_tokens=10, completion_tokens=10)
 
@@ -773,6 +773,7 @@ class TestStandaloneWorkflows:
 # --------------------------------------------------------------------- CR-054
 class TestRepairProposalEndToEnd:
     def test_proposal_reaches_real_inference(self, client, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         """(1.0.3: ask_json received the RepairEngine — propose could NEVER
         reach inference) — the API route now produces a valid patch proposal
         through actual protocol-fixture inference; RepairEngine.propose and
@@ -800,7 +801,7 @@ class TestRepairProposalEndToEnd:
         _inject_fixture_provider(ctx, json.dumps(proposal),
                                  url="http://127.0.0.1:11434")
         try:
-            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt"})
+            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt", "patch_mode": "unified_diff"})
             assert r.status_code == 200, r.json()
             patch_id = r.json()["patch_id"]
             row = ctx.db.query_one("SELECT * FROM patches WHERE id = ?", (patch_id,))
@@ -817,6 +818,7 @@ class TestRepairProposalEndToEnd:
             _remove_fixture_provider(ctx)
 
     def test_failed_proposal_closes_agent_run(self, client, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         from coderaven.ai.manager import PROVIDER_TYPES
         from coderaven.config import AIProviderConfig
 
@@ -831,8 +833,8 @@ class TestRepairProposalEndToEnd:
         _inject_fixture_provider(ctx, "not json at all {{{",
                                  url="http://127.0.0.1:11434")
         try:
-            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt"})
-            assert r.status_code == 409
+            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt", "patch_mode": "unified_diff"})
+            assert r.status_code == 409, r.text
             assert not ctx.db.query("SELECT * FROM patches WHERE finding_id = ?", (fid,))
             run = ctx.db.query_one(
                 "SELECT status FROM agent_runs WHERE agent_role = 'logic_reviewer' "
@@ -920,7 +922,7 @@ class TestPatchValidation:
         _inject_fixture_provider(ctx, json.dumps(bad),
                                  url="http://127.0.0.1:11434")
         try:
-            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt"})
+            r = client.post(f"/api/findings/{fid}/repair", json={"provider": "fixt", "patch_mode": "unified_diff"})
             assert r.status_code in (422, 500), r.json()
             assert not ctx.db.query("SELECT * FROM patches WHERE finding_id = ?", (fid,))
         finally:
@@ -1219,3 +1221,20 @@ class TestAcknowledgementCompletion:
         assert roles["logic_reviewer"]["fully"] is True
         assert row["ai_state"] == "fully_examined"
         assert stats.get("rejected_claims", 0) >= 1        # duplicate rejected
+
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _legacy_unified_diff_mode(ctx):
+    """CR-107: these suites exercise the PRESERVED unified-diff fallback and
+    its validation semantics; select that mode explicitly on BOTH the session
+    context and the app-lifespan context the API routes execute against."""
+    from coderaven.api.context import get_context
+
+    for c in (ctx, get_context()):
+        c.config.audit.patch_mode = "unified_diff"
+    yield
+    for c in (ctx, get_context()):
+        c.config.audit.patch_mode = "edit_spec"

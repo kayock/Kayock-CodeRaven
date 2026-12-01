@@ -1,0 +1,8 @@
+{
+  "name": "ts_clean_util",
+  "split": "calibration",
+  "language": "typescript",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [],
+  "expect_no_findings": true
+}

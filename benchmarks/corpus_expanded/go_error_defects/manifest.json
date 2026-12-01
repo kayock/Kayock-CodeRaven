@@ -1,0 +1,24 @@
+{
+  "name": "go_error_defects",
+  "split": "calibration",
+  "language": "go",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "go-d08",
+      "category": "error_handling",
+      "file": "jobs.go",
+      "title_contains": "enqueue",
+      "note": "insert error ignored",
+      "line": 6
+    },
+    {
+      "id": "go-d09",
+      "category": "error_handling",
+      "file": "jobs.go",
+      "title_contains": "purge",
+      "note": "shadowed error variable",
+      "line": 28
+    }
+  ]
+}

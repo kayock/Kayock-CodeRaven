@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from coderaven.api.context import get_context
 from coderaven.audit.findings import FINDING_STATUSES, SEVERITIES, adjudicate_finding
+from coderaven.audit.presentation import present_tier
 
 router = APIRouter(prefix="/api", tags=["findings"])
 
@@ -21,7 +22,8 @@ def list_findings(job_id: int | None = None, snapshot_id: int | None = None,
                   severity: str | None = None, status: str | None = None,
                   agent: str | None = None, origin_type: str | None = None,
                   file: str | None = None, q: str | None = None,
-                  sort: str = "severity", limit: int = 300, offset: int = 0):
+                  sort: str = "severity", limit: int = 300, offset: int = 0,
+                  tier: str | None = None):
     ctx = get_context()
     clauses, params = [], []
     if job_id:
@@ -58,7 +60,58 @@ def list_findings(job_id: int | None = None, snapshot_id: int | None = None,
         f"created_at FROM findings {where} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset])
     total = ctx.db.query_one(f"SELECT COUNT(*) AS n FROM findings {where}", params)["n"]  # nosec S608 - only internal identifiers interpolated; user values always bound via '?' params
-    return {"total": total, "findings": [dict(r) for r in rows]}
+    out = []
+    for r in rows:
+        item = dict(r)
+        # Phase 4.4: presentation tier (presentation only — release
+        # qualification reads the findings table directly, so a collapsed or
+        # hidden finding can never silently drop out of a gate)
+        pres = present_tier(item)
+        item["presentation"] = pres.to_dict()
+        out.append(item)
+    if tier:
+        out = [item for item in out if item["presentation"]["tier"] == tier]
+        total = len(out)
+    return {"total": total, "findings": out}
+
+
+@router.get("/findings/{finding_id}/provenance")
+def finding_provenance(finding_id: int):
+    """Phase 4.4: full provenance for one finding — origin, stable
+    fingerprint, merge history (which reports were merged, from which
+    agents/tools) and the pre-filter decision recorded for it, so every
+    filtering/suppression/prioritization reason is inspectable."""
+    ctx = get_context()
+    row = ctx.db.query_one("SELECT * FROM findings WHERE id = ?", (finding_id,))
+    if not row:
+        raise HTTPException(404, "finding not found")
+    data = dict(row)
+    merges = ctx.db.query(
+        "SELECT survivor_uid, merged_uid, origin_agent, origin_tool, origin_type, "
+        "strategy, merged_at FROM finding_merges WHERE survivor_uid = ? OR merged_uid = ?",
+        (data.get("uid"), data.get("uid")))
+    job_id = data.get("job_id")
+    prefilter_decisions = []
+    if job_id:
+        job = ctx.db.query_one("SELECT checkpoint_json FROM jobs WHERE id = ?",
+                               (job_id,))
+        if job and job["checkpoint_json"]:
+            try:
+                checkpoint = json.loads(job["checkpoint_json"])
+                decisions = ((checkpoint.get("stage_data") or {})
+                             .get("prefilter") or {}).get("decisions") or []
+                prefilter_decisions = [d for d in decisions
+                                       if d.get("uid") == data.get("uid")]
+            except ValueError:
+                pass
+    return {"finding_uid": data.get("uid"),
+            "finding_fingerprint": data.get("finding_fingerprint"),
+            "origin": {"type": data.get("origin_type"),
+                       "agent": data.get("origin_agent"),
+                       "tool": data.get("origin_tool")},
+            "merged_count": data.get("merged_count"),
+            "merges": [dict(m) for m in merges],
+            "prefilter_decisions": prefilter_decisions}
 
 
 @router.get("/findings/{finding_id}")
@@ -567,6 +620,7 @@ async def reverify_finding(finding_id: int, req: ReverifyRequest | None = None):
 
 class RepairRequest(BaseModel):
     provider: str | None = None
+    patch_mode: str | None = None  # CR-107: per-request fallback selection (unified_diff)
 
 
 @router.post("/findings/{finding_id}/repair")
@@ -577,7 +631,8 @@ async def propose_repair(finding_id: int, req: RepairRequest):
     if not row:
         raise HTTPException(404, "finding not found")
     try:
-        patch_id = await ctx.repair.propose(finding_id, row["job_id"], req.provider)
+        patch_id = await ctx.repair.propose(finding_id, row["job_id"], req.provider,
+                                            patch_mode=req.patch_mode)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

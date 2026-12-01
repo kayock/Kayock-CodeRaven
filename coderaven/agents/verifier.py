@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, field_validator
 from coderaven.agents.base import Agent
 from coderaven.ai.base import Message, ProviderError
 from coderaven.ai.structured import ask_json
-from coderaven.audit.findings import excerpt
+from coderaven.verification.investigation import build_investigation_pack
 from coderaven.core.events import EventBus
 
 log = logging.getLogger("coderaven.verification")
@@ -64,9 +64,31 @@ Respond with JSON only:
   "protections_found": "protections that mitigate or defeat the claim, else null",
   "tests_checked": "what the tests show about this behavior, else null"
 }
-Do not equate the other agent's confidence with evidence. If you cannot decide,
+Adversarial challenge checklist — actively try to DISPROVE the claim by
+investigating each of these; record what you found in reasoning:
+- existing protections (validation, guards, try/except, locking, auth checks)
+- unreachable code paths (dead code, feature flags, config that prevents the path)
+- incorrect assumptions in the claim (wrong types, wrong state, wrong caller)
+- state constraints that prevent the state the claim requires
+- contradictory tests (tests that pin the behavior the claim says is broken)
+- alternate execution paths that reach the same sink safely
+- incorrect source interpretation (misread logic, macros, framework behavior)
+- duplicate findings (is this the same defect as something already verified?)
+- missing environmental prerequisites (the defect needs a configuration or
+  dependency that this repository does not have)
+
+Do not equate the other agent's confidence with evidence — you are NOT told
+their confidence or verdict, only the claim itself. If you cannot decide,
 verdict must be "inconclusive" and reasoning must say exactly what is missing.
 """
+
+# CR-117: the FLAT experimental arm's prompt — plain adjudication of the
+# claim against the file, without the investigation pack, de-anchored claim
+# discipline or the adversarial critique checklist of the focused workflow.
+FLAT_VERIFIER_TASK = """You are a code-verification assistant. Given a finding claim, the
+deterministic pre-check results and the current source, decide whether the
+claim is a real defect in THIS snapshot. Answer with JSON matching the
+verification schema. Be concise."""
 
 
 class VerificationVerdict(BaseModel):
@@ -237,7 +259,8 @@ class VerificationEngine:
     def apply_verdict(self, finding_id: int, finding: dict, det: dict,
                       ai_verdict: VerificationVerdict | None,
                       human_adjudicated: bool = False,
-                      adjudicator: str | None = None) -> str:
+                      adjudicator: str | None = None,
+                      mode: str = "focused") -> str:
         """Compute the new finding status and write verification JSON.
 
         AI findings are never marked verified_defect unless the verifier
@@ -245,6 +268,7 @@ class VerificationEngine:
         """
         severity = (finding.get("severity") or "medium").lower()
         verification = {
+            "mode": mode,  # CR-117: actual verification workflow used
             "deterministic": {k: v for k, v in det.items() if k != "error"} | {"error": det.get("error")},
             "ai": ai_verdict.model_dump() if ai_verdict else None,
             "ai_reasoning_only": (ai_verdict.execution_path_possible
@@ -1062,9 +1086,68 @@ class VerificationEngine:
         return True
 
     # ------------------------------------------------------------ main loop
+    # ------------------------------------------------- verification cache (5.4)
+    CRITERIA_VERSION = "verification-criteria-v2"
+
+    def _cache_key(self, finding: dict) -> str | None:
+        """Cache key binding snapshot identity, affected source content,
+        criteria version and provider/model. Any change invalidates the
+        cached verdict (Phase 5.4)."""
+        try:
+            snap = self.snap.get(finding["snapshot_id"])
+            manifest_hash = snap["manifest_hash"] if snap else None
+            source = self.snap.file_content(finding["snapshot_id"],
+                                            finding["file_path"] or "")
+            payload = "|".join([
+                str(manifest_hash), self.CRITERIA_VERSION,
+                finding.get("file_path") or "",
+                str(finding.get("line_start")), str(finding.get("line_end")),
+                finding.get("title") or "",
+                hashlib.sha256((source or "").encode("utf-8", "replace")).hexdigest()[:32],
+                self._job_provider_kwargs(finding.get("job_id")).get("model") or "",
+            ])
+            return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
+        except Exception:
+            return None
+
+    def _cache_lookup(self, finding: dict) -> VerificationVerdict | None:
+        key = self._cache_key(finding)
+        if not key:
+            return None
+        try:
+            row = self.db.query_one(
+                "SELECT verdict_json FROM verification_cache WHERE cache_key = ?",
+                (key,))
+            if not row:
+                return None
+            return VerificationVerdict.model_validate_json(row["verdict_json"])
+        except Exception:
+            return None
+
+    def _cache_store(self, finding: dict, verdict) -> None:
+        key = self._cache_key(finding)
+        if not key or verdict is None:
+            return
+        try:
+            self.db.execute(
+                "INSERT OR REPLACE INTO verification_cache "
+                "(cache_key, finding_uid, snapshot_id, status, verdict_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (key, finding.get("uid"), finding.get("snapshot_id"),
+                 verdict.verdict, verdict.model_dump_json(), time.time()))
+        except Exception:
+            pass
+
     async def verify_finding(self, finding_id: int, cancel_event: asyncio.Event | None = None,
                              propagate_authorization_errors: bool = False,
-                             allow_ai: bool = True) -> str:
+                             allow_ai: bool = True,
+                             focused: bool = True) -> str:
+        """``focused=False`` runs the FLAT experimental arm (CR-117): the
+        same evidence, same authorization, same model — but a plain prompt
+        WITHOUT the investigation pack and adversarial critique checklist.
+        The mode is recorded on the finding so experiments measure genuinely
+        different verification workflows."""
+
         row = self.db.query_one("SELECT * FROM findings WHERE id = ?", (finding_id,))
         if not row:
             raise ValueError(f"finding {finding_id} not found")
@@ -1079,9 +1162,22 @@ class VerificationEngine:
         ai_verdict: VerificationVerdict | None = None
         provider_configured = (allow_ai and bool(self.manager.providers)
                                and self.manager.has_usable_model())
-        if provider_configured and det.get("location_valid"):
-            ai_verdict = await self._ai_verify(finding, det, cancel_event, propagate_authorization_errors=propagate_authorization_errors)
-        status = self.apply_verdict(finding_id, finding, det, ai_verdict)
+        cached = self._cache_lookup(finding) if det.get("location_valid") else None
+        if cached is not None:
+            # Phase 5.4: identical claim against identical snapshot content and
+            # identical criteria — reuse the verdict instead of re-investigating
+            ai_verdict = cached
+            self.events.publish(finding.get("job_id"), "info",
+                                f"verification cache hit for {finding['uid']} "
+                                f"({cached.verdict})",
+                                stage="verification", data={"cache_hit": True})
+        elif provider_configured and det.get("location_valid"):
+            ai_verdict = await self._ai_verify(
+                finding, det, cancel_event,
+                propagate_authorization_errors=propagate_authorization_errors,
+                focused=focused)
+        status = self.apply_verdict(finding_id, finding, det, ai_verdict,
+                                    mode=("focused" if focused else "flat"))
         if finding.get("file_path"):
             self.coverage.set_verification_state(finding["job_id"], finding["file_path"],
                                                  awaiting=False)
@@ -1089,46 +1185,62 @@ class VerificationEngine:
 
     async def _ai_verify(self, finding: dict, det: dict,
                          cancel_event: asyncio.Event | None = None,
-                         propagate_authorization_errors: bool = False) -> VerificationVerdict | None:
+                         propagate_authorization_errors: bool = False,
+                         focused: bool = True) -> VerificationVerdict | None:
         agent = Agent("finding_verifier", self.manager, self.db, self.events,
                       finding["job_id"], max_output_tokens=self.cfg.agent_output_max_tokens,
                       inference_snapshot_id=finding.get("snapshot_id"),
                       **self._job_provider_kwargs(finding.get("job_id")))
         agent.start_run()
         try:
-            source = self.snap.file_content(finding["snapshot_id"], finding["file_path"])
-            related_parts = []
-            for rel in self.snap.related_files(finding["snapshot_id"], finding["file_path"], 4)[:4]:
-                try:
-                    related_parts.append(f"--- {rel} ---\n" +
-                                         self.snap.file_content(finding["snapshot_id"], rel, max_bytes=6000))
-                except (FileNotFoundError, OSError):
-                    continue
-            test_parts = []
-            for tp in det.get("tests_found", [])[:4]:
-                try:
-                    test_parts.append(f"--- {tp} ---\n" +
-                                      self.snap.file_content(finding["snapshot_id"], tp, max_bytes=4000))
-                except (FileNotFoundError, OSError):
-                    continue
+            # Phase 5.1: focused investigation pack — exact affected source,
+            # enclosing function, dependency-graph callers, imports, guards,
+            # tests and manifests — instead of whole-file batches.
             from coderaven.core.security import sanitize_for_prompt
+
+            if focused:
+                pack = build_investigation_pack(self.snap, self.db,
+                                                finding["snapshot_id"], finding)
+            else:
+                # CR-117 flat arm: same claim + deterministic pre-checks,
+                # plain whole-file context, NO investigation pack and NO
+                # adversarial critique checklist — a genuinely different
+                # verification workflow, not a relabelled one.
+                pack = None
+            # Phase 5.2: the critic receives the CLAIM and evidence — never
+            # the original reviewer's confidence or verdict (no anchoring).
+            claim = sanitize_for_prompt(json.dumps(
+                {k: finding.get(k) for k in (
+                    'title', 'severity', 'category', 'file_path', 'line_start',
+                    'line_end', 'evidence', 'explanation', 'impact',
+                    'reproduction', 'origin_agent')}, default=str), 3000)
             context = (
-                f"### Finding under verification (JSON)\n"
-                f"{sanitize_for_prompt(json.dumps({k: finding.get(k) for k in (
-                    'title', 'severity', 'confidence', 'category', 'file_path', 'line_start',
-                    'line_end', 'evidence', 'explanation', 'impact', 'reproduction',
-                    'origin_agent')}, default=str), 3000)}\n\n"
+                f"### Finding under verification (claim JSON)\n"
+                f"{claim}\n\n"
                 f"### Deterministic pre-checks\n"
                 f"location_valid={det.get('location_valid')}; evidence_in_source={det.get('evidence_in_source')}; "
-                f"guards_near_site={det.get('guards_found')}\n\n"
-                f"### Actual source of {finding['file_path']}\n"
-                f"{sanitize_for_prompt(excerpt(source, finding.get('line_start'), finding.get('line_end'), context=15), 8000)}\n\n"
-                f"### Related files\n{sanitize_for_prompt(chr(10).join(related_parts), 16000)}\n\n"
-                f"### Relevant tests\n{sanitize_for_prompt(chr(10).join(test_parts), 8000)}\n"
+                f"evidence_in_exact_range={det.get('evidence_in_range')}; "
+                f"guards_near_site={det.get('guards_found')}\n"
             )
+            if pack is not None:
+                context += ("\n### Focused investigation evidence\n"
+                            f"{sanitize_for_prompt(pack.render(), 28000)}\n")
+            else:
+                src_text = ""
+                try:
+                    src_text = self.snap.file_content(
+                        finding.get("snapshot_id"), finding.get("file_path")) or ""
+                except Exception:
+                    src_text = ""
+                context += ("\n### Current source\n"
+                            f"{sanitize_for_prompt(src_text[:12000], 12000)}\n")
+            task = VERIFIER_TASK if focused else FLAT_VERIFIER_TASK
             messages = [agent_role_system(agent),
-                        Message("user", VERIFIER_TASK + "\n\n" + context)]
+                        Message("user", task + "\n\n" + context)]
             verdict, _meta = await ask_json(agent, messages, VerificationVerdict, max_attempts=2)
+            # Phase 5.4: cache the verdict against snapshot identity + source
+            # content + criteria version + provider/model (see _cache_key)
+            self._cache_store(finding, verdict)
             agent.finish_run("completed")
             return verdict
         except asyncio.CancelledError:

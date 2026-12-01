@@ -1,0 +1,8 @@
+{
+  "name": "go_clean_util",
+  "split": "calibration",
+  "language": "go",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [],
+  "expect_no_findings": true
+}

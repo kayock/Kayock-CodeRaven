@@ -95,7 +95,8 @@ class OpenAICompatibleProvider(BaseProvider):
     async def chat(self, messages: list[Message], model: str, *,
                    temperature: float, max_tokens: int,
                    stream_cb: StreamCallback | None = None,
-                   cancel_event: asyncio.Event | None = None) -> LLMResponse:
+                   cancel_event: asyncio.Event | None = None,
+                   structured_request: dict | None = None) -> LLMResponse:
         url = f"{self.base}/chat/completions"
         payload = {
             "model": model,
@@ -104,6 +105,12 @@ class OpenAICompatibleProvider(BaseProvider):
             "max_tokens": max_tokens,
             "stream": stream_cb is not None,
         }
+        # Phase 3.1: native structured output via response_format when the
+        # capability was probed as supported. Backends that do not implement
+        # it reject the request (HTTP 4xx) — surfaced as ProviderRequestError,
+        # never silently downgraded to a plain generation.
+        if structured_request and "response_format" in structured_request:
+            payload["response_format"] = structured_request["response_format"]
         timeout = httpx.Timeout(self.timeout, connect=min(20.0, self.timeout))
         content_parts: list[str] = []
         reasoning_parts: list[str] = []

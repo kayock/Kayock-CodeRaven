@@ -1,0 +1,32 @@
+{
+  "name": "py_config_defects",
+  "split": "calibration",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d15",
+      "category": "configuration",
+      "file": "config.py",
+      "title_contains": "debug",
+      "note": "debug mode in production config",
+      "line": 3
+    },
+    {
+      "id": "py-d16",
+      "category": "configuration",
+      "file": "config.py",
+      "title_contains": "secret",
+      "note": "default credential committed",
+      "line": 4
+    },
+    {
+      "id": "py-d17",
+      "category": "configuration",
+      "file": "config.py",
+      "title_contains": "tls",
+      "note": "TLS verification disabled",
+      "line": 6
+    }
+  ]
+}

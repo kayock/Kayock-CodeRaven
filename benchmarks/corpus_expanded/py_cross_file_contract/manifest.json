@@ -1,0 +1,24 @@
+{
+  "name": "py_cross_file_contract",
+  "split": "held_out",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d24",
+      "category": "cross_file",
+      "file": "orders.py",
+      "title_contains": "checkout",
+      "note": "arguments swapped at call site",
+      "line": 5
+    },
+    {
+      "id": "py-d25",
+      "category": "cross_file",
+      "file": "orders.py",
+      "title_contains": "bulk",
+      "note": "stale constant; provider uses BULK_MAX_ITEMS",
+      "line": 9
+    }
+  ]
+}

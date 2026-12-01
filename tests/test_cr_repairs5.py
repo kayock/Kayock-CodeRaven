@@ -558,7 +558,7 @@ class TestMandatoryRequestIdentity:
         provider = PROVIDER_TYPES["openai_compatible"](cfg)
         async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                        cancel_event=None, max_retries=2, expected_job_key=None,
-                       expected_snapshot_id=None):
+                       expected_snapshot_id=None, structured_request=None):
             return LLMResponse(content="ok", model=model, provider="ident",
                                prompt_tokens=1, completion_tokens=1)
 
@@ -882,7 +882,7 @@ class TestStandaloneConsent:
 
         async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                        cancel_event=None, max_retries=2, expected_job_key=None,
-                       expected_snapshot_id=None):
+                       expected_snapshot_id=None, structured_request=None):
             from coderaven.ai.base import LLMResponse
 
             return LLMResponse(content=json.dumps({

@@ -67,7 +67,8 @@ class OllamaProvider(BaseProvider):
     async def chat(self, messages: list[Message], model: str, *,
                    temperature: float, max_tokens: int,
                    stream_cb: StreamCallback | None = None,
-                   cancel_event: asyncio.Event | None = None) -> LLMResponse:
+                   cancel_event: asyncio.Event | None = None,
+                   structured_request: dict | None = None) -> LLMResponse:
         url = f"{self.base}/api/chat"
         payload = {
             "model": model,
@@ -79,6 +80,12 @@ class OllamaProvider(BaseProvider):
                 "num_predict": max_tokens,
             },
         }
+        # Phase 3.1: native JSON-schema output ("format": {json schema}) when
+        # the capability was probed as supported; the endpoint rejects an
+        # unknown/unsupported format explicitly, which the caller treats as
+        # "capability unsupported" — never a silent plain generation.
+        if structured_request and "format" in structured_request:
+            payload["format"] = structured_request["format"]
         content_parts: list[str] = []
         usage: dict = {}
         finish_reason: str | None = None

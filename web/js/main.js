@@ -15,6 +15,12 @@ const NAV = [
   { id: "architecture", ico: "⌗", title: "Architecture Map" },
   { id: "agents", ico: "🙠", title: "Agent Activity" },
   { id: "coverage", ico: "▩", title: "Coverage Matrix" },
+  { id: "intelligence", ico: "✷", title: "Intelligence Hub" },
+  { id: "graph", ico: "⌥", title: "Relationship Graph" },
+  { id: "retrieval", ico: "⌕", title: "Retrieval Diagnostics" },
+  { id: "investigate", ico: "⌬", title: "Focused Investigation" },
+  { id: "benchmarks", ico: "≡", title: "Benchmarks & Ablations" },
+  { id: "provenance", ico: "❖", title: "Finding Provenance" },
   { group: "Assurance" },
   { id: "verification", ico: "✓", title: "Verification Center" },
   { id: "regression", ico: "⇄", title: "Regression Testing" },
@@ -99,6 +105,14 @@ window.addEventListener("DOMContentLoaded", () => {
   render();
   document.getElementById("menu-toggle").onclick = () =>
     document.getElementById("sidebar").classList.toggle("open");
+  // keep the brand version honest: the literal above is the fallback, the
+  // running backend is authoritative (guards against a stale bump)
+  fetch("/api/health").then(h => h.json()).then(hb => {
+    const ver = document.querySelector(".brand .ver");
+    if (ver && hb && hb.version) {
+      ver.textContent = `Kayock · v${hb.version}`;
+    }
+  }).catch(() => { /* offline: keep the static fallback */ });
   setInterval(async () => {
     try { const h = await fetch("/api/health"); if (!h.ok) throw new Error(); }
     catch (e) { /* backend down — views will surface errors on next navigation */ }

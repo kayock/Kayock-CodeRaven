@@ -254,6 +254,8 @@ class BenchmarkRequest(BaseModel):
     model: str | None = None
     regenerate_corpus: bool = False
     holdout: bool = True
+    corpus: str = "v1"              # v1 | expanded (1.1.0 multi-language corpus)
+    resume_run_id: str | None = None
 
 
 @router.post("/benchmarks/run")
@@ -263,7 +265,8 @@ async def run_benchmark(req: BenchmarkRequest):
 
     try:
         result = await _run(ctx, req.kind, provider=req.provider, model=req.model,
-                            regenerate=req.regenerate_corpus, holdout=req.holdout)
+                            regenerate=req.regenerate_corpus, holdout=req.holdout,
+                            corpus=req.corpus, resume_run_id=req.resume_run_id)
     except Exception as exc:
         raise HTTPException(500, f"benchmark failed: {exc}") from exc
     return result

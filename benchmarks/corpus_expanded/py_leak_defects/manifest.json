@@ -1,0 +1,32 @@
+{
+  "name": "py_leak_defects",
+  "split": "development",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d12",
+      "category": "resource_leak",
+      "file": "exporter.py",
+      "title_contains": "export",
+      "note": "handle never closed",
+      "line": 4
+    },
+    {
+      "id": "py-d13",
+      "category": "error_handling",
+      "file": "exporter.py",
+      "title_contains": "sync",
+      "note": "silent swallow",
+      "line": 16
+    },
+    {
+      "id": "py-d14",
+      "category": "error_handling",
+      "file": "exporter.py",
+      "title_contains": "snapshot",
+      "note": "clause ordering traps OSError handling",
+      "line": 24
+    }
+  ]
+}

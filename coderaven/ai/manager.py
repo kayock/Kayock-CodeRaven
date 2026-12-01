@@ -63,6 +63,7 @@ class InferenceAuthorization:
     destination: str | None = None      # normalized scheme://host:port/base
     proxy: str | None = None            # explicit proxy routing, if authorized
     repo_snapshot_id: int | None = None
+    allowed_models: frozenset = frozenset()  # CR-106: declared same-provider routing models
 
 
 _authz_var: ContextVar["InferenceAuthorization | None"] = ContextVar(
@@ -203,7 +204,8 @@ class ProviderManager:
                           scope: str = "audit",
                           repo_snapshot_id: int | None = None,
                           required_destination: str | None = None,
-                          allow_changed_destination: bool = False):
+                          allow_changed_destination: bool = False,
+                          allowed_models: list[str] | None = None):
         """CR-037: IMMUTABLE, JOB-SCOPED authorization carried in a ContextVar.
 
         Replaces the 1.0.2 shared mutable `self._authorization` dict, which
@@ -253,7 +255,8 @@ class ProviderManager:
             trusted_lan=frozenset(trusted_lan or ()),
             scope=scope, generation=self._authz_generation,
             destination=destination, proxy=proxy,
-            repo_snapshot_id=repo_snapshot_id)
+            repo_snapshot_id=repo_snapshot_id,
+            allowed_models=frozenset(allowed_models or ()))
         token = _authz_var.set(authz)
         try:
             yield authz
@@ -321,9 +324,15 @@ class ProviderManager:
                 f"inference authorized for provider {authz.provider!r} but request "
                 f"targets {provider.name!r} — refusing silent provider switch")
         if authz.model and model and model != authz.model:
-            raise ProviderError(
-                f"inference authorized for model {authz.model!r} but request "
-                f"targets {model!r} — refusing silent model switch")
+            # CR-106: an EXPLICITLY DECLARED same-provider model set
+            # (persisted in the authorization BEFORE execution) may be
+            # targeted for classification routing — anything else remains a
+            # refused silent model switch.
+            declared = set(getattr(authz, "allowed_models", None) or [])
+            if model not in declared:
+                raise ProviderError(
+                    f"inference authorized for model {authz.model!r} but request "
+                    f"targets {model!r} — refusing silent model switch")
         # ---- normalized destination validation (CR-038) ----
         raw_url = getattr(provider.cfg, "base_url", "") or ""
         try:
@@ -569,7 +578,8 @@ class ProviderManager:
                    cancel_event: asyncio.Event | None = None,
                    max_retries: int = 2,
                    expected_job_key: str | None = None,
-                   expected_snapshot_id: int | None = None) -> LLMResponse:
+                   expected_snapshot_id: int | None = None,
+                   structured_request: dict | None = None) -> LLMResponse:
         provider = self.get(provider_name)
         if not model:
             model = self.default_model_for(provider.name) or ""
@@ -605,7 +615,8 @@ class ProviderManager:
                     response = await provider.chat(
                         messages, model, temperature=temperature,
                         max_tokens=max_tokens, stream_cb=stream_cb,
-                        cancel_event=cancel_event)
+                        cancel_event=cancel_event,
+                        structured_request=structured_request)
                 if response.prompt_tokens or response.completion_tokens:
                     # CR-033: provider-reported usage reconciled atomically
                     self.reconcile_budget(reservation, provider.name, model,

@@ -1,0 +1,40 @@
+{
+  "name": "py_logic_defects",
+  "split": "development",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d19",
+      "category": "logic",
+      "file": "utils.py",
+      "title_contains": "visit",
+      "note": "mutable default argument",
+      "line": 3
+    },
+    {
+      "id": "py-d08",
+      "category": "logic",
+      "file": "utils.py",
+      "title_contains": "handler",
+      "note": "late binding closure",
+      "line": 10
+    },
+    {
+      "id": "py-d20",
+      "category": "logic",
+      "file": "utils.py",
+      "title_contains": "tag",
+      "note": "identity comparison on a literal",
+      "line": 14
+    },
+    {
+      "id": "py-d21",
+      "category": "logic",
+      "file": "utils.py",
+      "title_contains": "cents",
+      "note": "float money rounding",
+      "line": 22
+    }
+  ]
+}

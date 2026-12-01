@@ -141,8 +141,13 @@ class TestBenchmarks:
         result = asyncio.run(run_benchmark(ctx, "deterministic"))
         agg = result["results"]["aggregate"]
         assert agg["expected"] >= 8
+        # 1.1.1: detected == union of matched ground-truth identities; the
+        # pre-1.1.1 expectation of 4 included a double-assigned claim (one
+        # bandit B608 satisfying both the sql and path GT windows). The
+        # honest deterministic recall on this corpus is 3 distinct defects.
+        assert agg.get("combined_recall", agg["recall"]) <= 1.0
         # lint analyzers reliably catch the seeded SQL/path findings
-        assert agg["detected"] >= 4
+        assert agg["detected"] >= 3  # CR-109/1.1.1: union semantics; see scoring.py invariant fix
         assert 0 <= (agg["recall"] or 0) <= 1
         # clean cases report FPs honestly (not hidden)
         assert agg["false_positives"] >= 0

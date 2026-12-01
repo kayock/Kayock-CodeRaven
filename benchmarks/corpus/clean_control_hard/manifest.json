@@ -1,0 +1,7 @@
+{
+  "held_out": true,
+  "ground_truth": [],
+  "expect_no_findings": true,
+  "note": "CR-100 difficult negative controls: legitimate guards, sanitizers and defensive programming that superficially resemble defect patterns",
+  "corpus_version": "1.1.1-seeded-v3"
+}

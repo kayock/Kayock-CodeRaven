@@ -1,0 +1,24 @@
+{
+  "name": "js_db_defects",
+  "split": "development",
+  "language": "javascript",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "js-d06",
+      "category": "sql_injection",
+      "file": "db.js",
+      "title_contains": "user",
+      "note": "concatenated SQL",
+      "line": 5
+    },
+    {
+      "id": "js-d07",
+      "category": "sql_injection",
+      "file": "db.js",
+      "title_contains": "audit",
+      "note": "concatenated SQL in audit path",
+      "line": 10
+    }
+  ]
+}

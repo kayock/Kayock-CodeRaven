@@ -8,5 +8,6 @@
       "title_contains": "path",
       "note": "open('/etc/app/' + path) with user-controlled path"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

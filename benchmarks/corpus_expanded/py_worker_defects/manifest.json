@@ -1,0 +1,32 @@
+{
+  "name": "py_worker_defects",
+  "split": "development",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d05",
+      "category": "race",
+      "file": "worker.py",
+      "title_contains": "claim",
+      "note": "check-then-act race",
+      "line": 9
+    },
+    {
+      "id": "py-d06",
+      "category": "race",
+      "file": "worker.py",
+      "title_contains": "counter",
+      "note": "unsynchronized counter",
+      "line": 17
+    },
+    {
+      "id": "py-d07",
+      "category": "state_machine",
+      "file": "worker.py",
+      "title_contains": "state",
+      "note": "unvalidated transition",
+      "line": 31
+    }
+  ]
+}

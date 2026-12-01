@@ -1,0 +1,16 @@
+{
+  "name": "ts_async_init",
+  "split": "held_out",
+  "language": "typescript",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "ts-d05",
+      "category": "race",
+      "file": "cache.ts",
+      "title_contains": "cache",
+      "note": "unawaited async initialization",
+      "line": 7
+    }
+  ]
+}

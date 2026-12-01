@@ -681,7 +681,7 @@ class TestAuthorizedReverification:
 
         async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                        cancel_event=None, max_retries=2, expected_job_key=None,
-                       expected_snapshot_id=None):
+                       expected_snapshot_id=None, structured_request=None):
             from coderaven.ai.base import LLMResponse
 
             return LLMResponse(content=json.dumps({
@@ -902,6 +902,7 @@ class TestPatchScopeManifests:
 # --------------------------------------------------------------------- CR-076
 class TestPatchIntegrityChronology:
     def test_mutation_between_proposal_and_application_refused(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         job = _mk_job(ctx, sample_repo)
         fid = ctx.db.insert("findings", {
             "uid": "M1", "title": "t", "severity": "medium", "confidence": 0.9,
@@ -936,6 +937,7 @@ class TestPatchIntegrityChronology:
         assert "changed since validation" in result["error"]
 
     def test_missing_validation_hash_refused(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         job = _mk_job(ctx, sample_repo)
         fid = ctx.db.insert("findings", {
             "uid": "M2", "title": "t", "severity": "medium", "confidence": 0.9,
@@ -957,6 +959,7 @@ class TestPatchIntegrityChronology:
 
     def test_rejected_patch_refused_without_renewed_authorization(
             self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         job = _mk_job(ctx, sample_repo)
         fid = ctx.db.insert("findings", {
             "uid": "M3", "title": "t", "severity": "medium", "confidence": 0.9,
@@ -990,6 +993,7 @@ class TestPatchIntegrityChronology:
                                 (pid,))["status"] == "rejected"
 
     def test_propose_binds_validation_hash(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         """The production proposal path initializes the integrity hash AT
         PROPOSAL TIME (CR-076)."""
         job = _mk_job(ctx, sample_repo)
@@ -1016,7 +1020,7 @@ class TestPatchIntegrityChronology:
 
         async def chat(messages, model, temperature, max_tokens, stream_cb=None,
                        cancel_event=None, max_retries=2, expected_job_key=None,
-                       expected_snapshot_id=None):
+                       expected_snapshot_id=None, structured_request=None):
             return LLMResponse(content=json.dumps(good), model=model,
                                provider="fixt", prompt_tokens=5,
                                completion_tokens=5)
@@ -1029,7 +1033,7 @@ class TestPatchIntegrityChronology:
         with app_ctx.manager.inference_context(
                 job_key=f"job:{job}", provider="fixt", scope="repair",
                 repo_snapshot_id=sample_repo["snapshot_id"]):
-            pid = asyncio.run(app_ctx.repair.propose(fid, job, "fixt"))
+            pid = asyncio.run(app_ctx.repair.propose(fid, job, "fixt", patch_mode="unified_diff"))
         app_ctx.manager._providers.pop("fixt", None)
         app_ctx.manager._semaphores.pop("fixt", None)
         app_ctx.config.providers[:] = [p for p in app_ctx.config.providers
@@ -1041,6 +1045,7 @@ class TestPatchIntegrityChronology:
 # --------------------------------------------------------------------- CR-077
 class TestApprovalChronology:
     def test_execution_before_assertion_rejected(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         """Retroactively approved assertions applied to earlier executions
         are rejected (CR-077)."""
         job = _mk_job(ctx, sample_repo)
@@ -1069,6 +1074,7 @@ class TestApprovalChronology:
                 fid, spec_id, run_id, authorized_by="release-engineer")
 
     def test_revoked_approval_rejected(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         job = _mk_job(ctx, sample_repo)
         _, fid, finding = _mk_finding(ctx, sample_repo, "CH2", job_id=job)
         spec_id, spec_hash, engine = save_spec(
@@ -1089,6 +1095,7 @@ class TestApprovalChronology:
                 fid, spec_id, run_id, authorized_by="release-engineer")
 
     def test_modified_specification_rejected(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         job = _mk_job(ctx, sample_repo)
         _, fid, finding = _mk_finding(ctx, sample_repo, "CH3", job_id=job)
         spec_id, spec_hash, engine = save_spec(
@@ -1113,6 +1120,7 @@ class TestApprovalChronology:
                 fid, spec_id, run_id, authorized_by="release-engineer")
 
     def test_legacy_unpinned_specification_rejected(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         """Pre-1.0.6 specifications without an approval-time hash cannot
         anchor NEW evidence until re-approved (CR-077)."""
         job = _mk_job(ctx, sample_repo)
@@ -1135,6 +1143,7 @@ class TestApprovalChronology:
                 fid, spec_id, run_id, authorized_by="release-engineer")
 
     def test_same_job_evidence_substitution_rejected(self, ctx, sample_repo):
+        ctx.config.audit.patch_mode = 'unified_diff'  # 1.0.x fallback under test
         """A DIFFERENT execution record from the SAME audit job and snapshot
         (e.g. an unrelated pytest run) can never be substituted for the
         approved plan's execution (CR-077)."""
@@ -1153,3 +1162,15 @@ class TestApprovalChronology:
         with pytest.raises(ValueError, match="plan"):
             engine.verifier.record_reproduction_execution(
                 fid, spec_id, unrelated_run, authorized_by="release-engineer")
+
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _legacy_unified_diff_mode(ctx):
+    """CR-107: these suites exercise the PRESERVED unified-diff fallback and
+    its validation semantics; select that mode explicitly."""
+    ctx.config.audit.patch_mode = "unified_diff"
+    yield
+    ctx.config.audit.patch_mode = "edit_spec"

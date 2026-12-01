@@ -1,0 +1,16 @@
+{
+  "name": "ts_config_defects",
+  "split": "calibration",
+  "language": "typescript",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "ts-d04",
+      "category": "configuration",
+      "file": "tsconfig.json",
+      "title_contains": "strict",
+      "note": "strict typing disabled",
+      "line": 4
+    }
+  ]
+}

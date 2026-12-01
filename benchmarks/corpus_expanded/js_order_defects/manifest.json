@@ -1,0 +1,48 @@
+{
+  "name": "js_order_defects",
+  "split": "development",
+  "language": "javascript",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "js-d01",
+      "category": "logic",
+      "file": "service.js",
+      "title_contains": "tag",
+      "note": "loose equality coercion",
+      "line": 3
+    },
+    {
+      "id": "js-d02",
+      "category": "logic",
+      "file": "service.js",
+      "title_contains": "total",
+      "note": "async result returned before assignment",
+      "line": 14
+    },
+    {
+      "id": "js-d03",
+      "category": "xss",
+      "file": "service.js",
+      "title_contains": "render",
+      "note": "unescaped innerHTML",
+      "line": 19
+    },
+    {
+      "id": "js-d04",
+      "category": "resource_leak",
+      "file": "service.js",
+      "title_contains": "handler",
+      "note": "listeners never removed",
+      "line": 24
+    },
+    {
+      "id": "js-d05",
+      "category": "resource_leak",
+      "file": "service.js",
+      "title_contains": "interval",
+      "note": "interval never cleared",
+      "line": 28
+    }
+  ]
+}

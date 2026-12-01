@@ -44,6 +44,7 @@ class AIProviderConfig:
     daily_token_budget: int = 0         # 0 = unlimited
     enabled: bool = False               # disabled until the user configures a real endpoint
     proxy: str | None = None            # CR-043: explicit proxy URL; env proxies are NEVER inherited
+    classification_model: str | None = None  # CR-106: optional SAME-PROVIDER model for classification/ack tasks; routing never changes provider
 
 
 @dataclass
@@ -58,6 +59,17 @@ class AuditConfig:
     agent_output_max_tokens: int = 2048
     default_mode: str = "quick_review"
     trusted_lan_endpoints: list[str] = field(default_factory=list)
+    verification_budget: int | None = None  # cap on findings verified per audit; None = unlimited. Deferred findings stay suspected_defect and visible (Phase 4.2)
+    # 1.1.1 production-integration controls (CR-105/106/108)
+    response_mode: str = "batch"         # batch | compact (CR-105: narrow small-model schemas)
+    review_profile: str = "auto"         # auto | quick_review | focused_investigation | intelligent_audit | exhaustive_audit
+    retrieval_context: bool = False      # CR-108: relevance-ranked retrieval context in reviewer batches
+    retrieval_token_budget: int = 2500   # token budget for per-batch retrieval preamble
+    adaptive_routing: bool = True        # CR-106: same-provider classification routing (explicitly configured models only)
+    investigation_budget: int = 6        # bounded read-only follow-up requests per reviewer run
+    graph_context: bool = False          # CR-117: graph-assisted retrieval channel (independent of lexical retrieval)
+    verification_mode: str = "focused"   # focused (investigation pack + critique) | flat (plain prompt)
+    merge_strategy: str = "layered"      # layered conservative merge | legacy (exact-key only)
 
 
 @dataclass

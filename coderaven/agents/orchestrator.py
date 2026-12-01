@@ -68,9 +68,30 @@ class AgentOrchestrator:
         if note:
             finding.status = "requires_human_review"
             finding.explanation = f"{note} | {finding.explanation or ''}"[:1900]
+        # CR-101: stable fingerprint (path + symbol + family + rule + evidence)
+        fingerprint = None
+        try:
+            from coderaven.audit.fingerprint import finding_fingerprint
+
+            sym_row = None
+            if fm.file_path:
+                sym_line = fm.line_start or 10**9
+                sym_row = self.db.query_one(
+                    "SELECT name, qualified_name, kind, line_start, line_end FROM symbols "
+                    "WHERE snapshot_id = ? AND file_path = ? AND line_start IS NOT NULL "
+                    "AND line_start <= ? ORDER BY line_start DESC LIMIT 1",
+                    (snapshot_id, fm.file_path.replace("\\", "/"), sym_line))
+            fingerprint = finding_fingerprint(
+                {"file_path": fm.file_path, "category": fm.category,
+                 "evidence": fm.evidence, "origin_tool": None},
+                dict(sym_row) if sym_row else None)
+        except Exception:
+            fingerprint = None
         fid = self.db.insert("findings", {**finding_row(finding),
                                           "job_id": job_id, "snapshot_id": snapshot_id,
-                                          "dedup_key": None, "created_at": time.time(),
+                                          "dedup_key": None,
+                                          "finding_fingerprint": fingerprint,
+                                          "created_at": time.time(),
                                           "updated_at": time.time()})
         self.events.publish(job_id, "warning",
                             f"{'[quarantined] ' if note else 'Finding '}"
@@ -86,7 +107,7 @@ class AgentOrchestrator:
                        work_items: list[dict], mode_description: str,
                        task_prompt: str, extra_preamble: str = "",
                        checkpoint_cb=None, completed_ids: set[str] | None = None,
-                       cancel_token: CancelToken | None = None) -> dict:
+                       cancel_token: CancelToken | None = None, job_cfg: dict | None = None) -> dict:
         """Run one agent role over its durable work queue.
 
         checkpoint_cb(stats_patch) is invoked after every batch so the engine
@@ -96,9 +117,26 @@ class AgentOrchestrator:
         """
         agent.start_run()
         completed_ids = set(completed_ids or [])
-        stats = {"findings": 0, "batches": 0, "failed_batches": 0, "limitations": [],
-                 "files_examined": {}, "rejected_claims": 0, "quarantined": 0,
-                 "completed_items": sorted(completed_ids), "failed_items": []}
+        stats = {"findings": 0, "batches": 0, "failed_batches": 0,
+                 "failed_items": [], "limitations": [],
+                 "files_examined": {}, "rejected_claims": 0, "quarantined": 0}
+        # CR-108: production retrieval + bounded investigation. Both are
+        # read-only over the authorized snapshot, budget-bounded, and every
+        # delivery is recorded — retrieval is never counted as examination.
+        self._retriever = None
+        try:
+            from coderaven.repo.investigate import InvestigationInterface
+
+            self._investigation = InvestigationInterface(
+                self.db, self.snap, snapshot_id,
+                request_budget=int(getattr(self.cfg, "investigation_budget", 6)))
+        except Exception:
+            self._investigation = None
+        _retrieval_enabled = bool((job_cfg or {}).get(
+            "retrieval_context", getattr(self.cfg, "retrieval_context", False)))
+        stats["retrieval"] = {"enabled": _retrieval_enabled,
+                              "sections_delivered": 0, "delivered_chars": 0}
+        stats["investigations"] = []
         item_budget = max(800, int(agent.context_length
                                    * (1.0 - self.cfg.context_token_reserve)) - 1400)
         pending = [it for it in work_items if it["id"] not in completed_ids]
@@ -135,6 +173,36 @@ class AgentOrchestrator:
                     f"({len(batch.files)} delivery units)", stage="ai_analysis",
                     agent=agent.role.key,
                     data={"batch": batch_idx, "batches": total_groups})
+                # CR-108: relevance-ranked retrieval context for THIS batch
+                # (affected symbols, graph callers, config, tests) — bounded
+                # by the configured token budget; delivered ranges recorded.
+                if _retrieval_enabled and batch.files:
+                    try:
+                        from coderaven.repo.retrieval import SourceRetriever
+
+                        if self._retriever is None:
+                            self._retriever = SourceRetriever(
+                                self.db, snapshot_id, self.snap)
+                        first = batch.files[0]
+                        _graph_on = bool((job_cfg or {}).get(
+                            "graph_context",
+                            getattr(self.cfg, "graph_context", False)))
+                        focused = self.ctx.focused_evidence(
+                            snapshot_id,
+                            query=" ".join(fs.path for fs in batch.files[:3])
+                                  + " " + agent.role.title,
+                            affected={"file_path": first.path,
+                                      "line_start": first.start_line},
+                            token_budget=int(getattr(
+                                self.cfg, "retrieval_token_budget", 2500)),
+                            include_graph=_graph_on)
+                        stats["retrieval"]["graph"] = _graph_on
+                        if focused:
+                            batch.preamble = (batch.preamble or "") + "\n" + focused
+                            stats["retrieval"]["sections_delivered"] += focused.count("--- ")
+                            stats["retrieval"]["delivered_chars"] += len(focused)
+                    except Exception as exc:
+                        stats["retrieval"]["error"] = str(exc)[:200]
                 report, meta = await agent.analyze_batch(batch, task_prompt)
                 if report is None:
                     stats["failed_batches"] += 1
@@ -166,6 +234,28 @@ class AgentOrchestrator:
                                 "SELECT status FROM findings WHERE id = ?",
                                 (fid,))["status"] == "requires_human_review":
                             stats["quarantined"] += 1
+                # CR-108: bounded investigative follow-ups for fresh findings
+                # (find_callers / find_tests) — read-only, budgeted, recorded.
+                if self._investigation is not None:
+                    for fm in report.findings[:3]:
+                        if not fm.file_path:
+                            continue
+                        outs = self._investigation.execute([
+                            {"operation": "find_callers", "target": fm.file_path},
+                            {"operation": "find_tests", "target": fm.file_path}])
+                        summary = [{"op": o.request.operation,
+                                    "ok": o.ok,
+                                    "hits": len(o.results or []),
+                                    "error": o.error} for o in outs]
+                        stats["investigations"].append(
+                            {"finding": fm.title[:80], "ops": summary})
+                        self.events.publish(
+                            agent.job_id, "info",
+                            f"investigation for '{fm.title[:60]}': "
+                            + ", ".join(f"{s['op']}={'ok' if s['ok'] else 'refused'}({s['hits']})"
+                                        for s in summary),
+                            stage="ai_analysis", agent=agent.role.key,
+                            data={"investigations": summary})
                 batch_paths = set(delivered)
                 acknowledged_paths: set[str] = set()
                 for ex in report.examined:
@@ -266,7 +356,7 @@ class AgentOrchestrator:
                         provider_name: str | None = None,
                         model: str | None = None,
                         work_state: dict | None = None,
-                        checkpoint_cb=None) -> dict:
+                        checkpoint_cb=None, job_cfg: dict | None = None) -> dict:
         """Run several roles. ``work_state`` carries the durable per-role work
         queues ({role: {"items": [...], "completed": [...], "failed": [...]}})
         so resumed audits continue exactly where they stopped (CR-018)."""
@@ -286,7 +376,10 @@ class AgentOrchestrator:
                     context_reserve=self.cfg.context_token_reserve)
             agent = Agent(role_key, self.manager, self.db, self.events, job_id,
                           provider_name=provider_name, model=model,
-                          inference_snapshot_id=snapshot_id)
+                          inference_snapshot_id=snapshot_id,
+                          response_mode=(job_cfg or {}).get("response_mode"),
+                          constrained_output=(job_cfg or {}).get(
+                              "constrained_output"))
 
             def _cb(patch: dict) -> None:
                 # CR-018: durable progress — run_role emits single-arg patches;
@@ -306,7 +399,8 @@ class AgentOrchestrator:
                     agent, snapshot_id, repo_id, state["items"],
                     mode_description, task_prompt,
                     completed_ids=set(state["completed"]),
-                    checkpoint_cb=_cb, cancel_token=cancel_token)
+                    checkpoint_cb=_cb, cancel_token=cancel_token,
+                    job_cfg=job_cfg)
                 overall["roles"][role_key] = stats
                 overall["findings"] += stats.get("findings", 0)
             except asyncio.CancelledError:

@@ -8,5 +8,6 @@
       "title_contains": "quantity",
       "note": "process_order does not call normalize_quantity; quantity flows unvalidated from caller (cross-file contract gap)"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

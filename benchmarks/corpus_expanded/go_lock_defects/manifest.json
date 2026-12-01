@@ -1,0 +1,32 @@
+{
+  "name": "go_lock_defects",
+  "split": "development",
+  "language": "go",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "go-d03",
+      "category": "race",
+      "file": "leak.go",
+      "title_contains": "counter",
+      "note": "value receiver copies the mutex",
+      "line": 18
+    },
+    {
+      "id": "go-d04",
+      "category": "path_traversal",
+      "file": "leak.go",
+      "title_contains": "config",
+      "note": "unvalidated path join",
+      "line": 25
+    },
+    {
+      "id": "go-d05",
+      "category": "resource_leak",
+      "file": "leak.go",
+      "title_contains": "file",
+      "note": "defer inside loop",
+      "line": 35
+    }
+  ]
+}

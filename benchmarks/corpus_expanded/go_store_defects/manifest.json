@@ -1,0 +1,24 @@
+{
+  "name": "go_store_defects",
+  "split": "development",
+  "language": "go",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "go-d01",
+      "category": "sql_injection",
+      "file": "store.go",
+      "title_contains": "account",
+      "note": "Sprintf-built SQL",
+      "line": 9
+    },
+    {
+      "id": "go-d02",
+      "category": "xss",
+      "file": "store.go",
+      "title_contains": "render",
+      "note": "unescaped HTML interpolation",
+      "line": 37
+    }
+  ]
+}

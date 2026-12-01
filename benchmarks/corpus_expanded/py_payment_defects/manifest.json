@@ -1,0 +1,40 @@
+{
+  "name": "py_payment_defects",
+  "split": "development",
+  "language": "python",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "py-d01",
+      "category": "logic",
+      "file": "handler.py",
+      "title_contains": "discount",
+      "note": "discount applied twice",
+      "line": 9
+    },
+    {
+      "id": "py-d02",
+      "category": "input_validation",
+      "file": "handler.py",
+      "title_contains": "average",
+      "note": "unguarded division by zero",
+      "line": 15
+    },
+    {
+      "id": "py-d03",
+      "category": "sql_injection",
+      "file": "handler.py",
+      "title_contains": "sql",
+      "note": "f-string SQL",
+      "line": 19
+    },
+    {
+      "id": "py-d04",
+      "category": "path_traversal",
+      "file": "handler.py",
+      "title_contains": "path",
+      "note": "unvalidated join",
+      "line": 24
+    }
+  ]
+}

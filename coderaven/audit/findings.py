@@ -232,11 +232,36 @@ def similar(a: str, b: str, threshold: float = 0.82) -> bool:
 
 
 def merge_duplicate(existing: dict, incoming: Finding) -> bool:
-    """True when the incoming finding is a duplicate worth merging into existing."""
+    """True when the incoming finding is a duplicate worth merging into existing.
+
+    CR-102: merging is layered and conservative —
+    1. exact deterministic dedup-key equality, OR
+    2. same file + OVERLAPPING source ranges (not merely nearby lines) +
+       compatible defect family (same category, neither blank) + similar
+       title.
+    Distinct defects that merely sit close together or share a similar
+    description are NOT merged: family mismatch or disjoint ranges veto the
+    merge even when titles look alike."""
     if existing.get("dedup_key") and incoming.dedup_key:
         if existing["dedup_key"] == incoming.dedup_key:
             return True
-    return bool(existing.get("file_path") == incoming.file_path and existing.get("line_start") == incoming.line_start and (existing.get("category") or "") == (incoming.category or "") and similar(existing.get("title", ""), incoming.title))
+    if (existing.get("file_path") or "") != (incoming.file_path or ""):
+        return False
+    existing_cat = (existing.get("category") or "").strip().lower()
+    incoming_cat = (incoming.category or "").strip().lower()
+    # family compatibility: same category, and not two uncategorized guesses
+    if not existing_cat or not incoming_cat or existing_cat != incoming_cat:
+        return False
+    # source-range overlap, not proximity: [a1,a2] and [b1,b2] intersect
+    a1, a2 = sorted((existing.get("line_start") or 0, existing.get("line_end")
+                     or existing.get("line_start") or 0))
+    b1, b2 = sorted((incoming.line_start or 0, incoming.line_end
+                     or incoming.line_start or 0))
+    if not a1 or not b1:
+        return False
+    if a2 < b1 or b2 < a1:
+        return False
+    return similar(existing.get("title", ""), incoming.title)
 
 
 def validate_location(finding: dict, snapshot_files: set[str], snapshot_root=None) -> str | None:

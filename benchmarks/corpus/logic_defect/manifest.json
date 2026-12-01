@@ -8,5 +8,6 @@
       "title_contains": "percent",
       "note": "discount formula ignores compounding \u2014 seeded logic defect"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

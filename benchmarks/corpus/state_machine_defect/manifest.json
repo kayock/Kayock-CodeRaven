@@ -8,5 +8,6 @@
       "title_contains": "state",
       "note": "ALLOWED dict gives 'new' a direct 'shipped'-like gap: transitions must be validated against the CURRENT state only"
     }
-  ]
+  ],
+  "corpus_version": "1.1.1-seeded-v3"
 }

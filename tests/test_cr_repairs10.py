@@ -434,6 +434,14 @@ class TestStationOperationalDefects:
 
         class _StubManager:
             async def chat(self, provider, messages, model=None, **kw):
+                # CR-104: the capability probe is a legitimate extra
+                # inference call; capture analysis calls only.
+                if any(m.role == "system" and m.content == "capability probe"
+                       for m in messages):
+                    return LLMResponse(
+                        content='{"ok": true}', model=model or "m",
+                        provider=provider, prompt_tokens=1,
+                        completion_tokens=1, finish_reason="stop")
                 captured.append(messages)
                 return LLMResponse(
                     content='{"findings":[],"examined":[],"summary":"ok"}',

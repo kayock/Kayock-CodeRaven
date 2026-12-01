@@ -1,0 +1,24 @@
+{
+  "name": "go_api_defects",
+  "split": "held_out",
+  "language": "go",
+  "corpus_version": "1.1.1-expanded-v2",
+  "ground_truth": [
+    {
+      "id": "go-d06",
+      "category": "path_traversal",
+      "file": "api.go",
+      "title_contains": "attachment",
+      "note": "raw URL path joined",
+      "line": 9
+    },
+    {
+      "id": "go-d07",
+      "category": "authorization",
+      "file": "api.go",
+      "title_contains": "admin",
+      "note": "client-controlled role header",
+      "line": 13
+    }
+  ]
+}
