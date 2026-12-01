@@ -1,131 +1,89 @@
 # CONTINUE-FROM-HERE.md
 
-**Project:** Kayock CodeRaven **v1.1.5** (from v1.1.4)
-**State:** 2026-12-01 — 1.1.1 production-integration and correctness
-release: CR-104…CR-115 repaired with production-path integration tests.
-All intelligence capabilities are now wired into their intended production
-workflows (see PRODUCTION_INTEGRATION_MATRIX.md for the traced call chains).
+**Project:** Kayock CodeRaven **v1.1.5**  
+**Handoff:** 2026-12-01 — Z.ai takes over development. This is the last Cursor-credit allocation for this project.  
+**Installed tree:** `/home/kayock/Applications/Kayock-CodeRaven` on Station (`eric-UbuntuStation`).  
+**Published tree:** https://github.com/kayock/Kayock-CodeRaven (`main`)
 
-## What changed in 1.1.1 (production integration completed)
+Do **not** start another broad feature cycle. Repair the confirmed operational failures in `RUNTIME_FAILURE_ANALYSIS.md` in priority order (`OUTSTANDING_ISSUES.md`). Acceptance tests are listed there.
 
-- CR-104 capability probing runs under the audit job's authorization
-  (job identity carried on every probe; outcomes classified
-  supported/unsupported/unauthorized/transport_unavailable/untested;
-  only definitive results cached against provider+backend+model+config
-  identity; authorization failures NEVER cached as unsupported).
-- CR-105 compact schemas are the production small-model path
-  (`audit.response_mode`), with per-batch acknowledgement requests,
-  safe assembly (delivered paths only) and reliability recording; the
-  comprehensive BatchReport contract is preserved (`response_mode: batch`).
-- CR-106 adaptive orchestration: `resolve_profile` + `production_plan`
-  run at audit initialization; the plan (profile, agents, reasons, scope)
-  is persisted in the job checkpoint; intelligent_audit targets by risk
-  signals; exhaustive_audit keeps the complete queue; explicit agents are
-  preserved; classification tasks route to the configured SAME-provider
-  `classification_model` (provider/endpoint never change).
-- CR-107 structured edit specs drive `RepairEngine.propose()`
-  (`audit.patch_mode`, edit_spec default; unified-diff fallback explicit);
-  diffs are generated in-application; strategy + validation hash recorded
-  (`patches.patch_strategy`); approval/staging gates unchanged.
-- CR-108 relevance-ranked retrieval supplies reviewer context per batch
-  (`audit.retrieval_context` + per-job override, token budget
-  `audit.retrieval_token_budget`); bounded read-only investigation
-  (find_callers/find_tests) runs for fresh findings with recorded outcomes.
-- CR-109 aggregate benchmark recall uses UNION semantics everywhere
-  (`detected == combined_detected`; legacy double-count sum removed).
-- CR-110 both corpora are generation-time sanitized (comments stripped)
-  and validated fail-closed for answer leakage; corpus versions bumped
-  (1.1.1-seeded-v3 / 1.1.1-expanded-v2); all 52 seeded defects re-validated.
-- CR-111 `scripts/ablation.py` executes BOTH configurations per capability
-  (real job-config overrides), records run identities, deltas and variance;
-  capabilities are `measured` only when both arms complete — otherwise
-  `pending_live_model` or `failed`.
-- CR-112 comparison enforces full equivalence (corpus hash/version, scorer,
-  provider/model, containment, analyzer availability, case identity) with
-  declared experimental variables and refusal reasons; exploratory mode
-  never yields definitive rankings.
-- CR-113 benchmark run configurations are persisted BEFORE execution
-  (`benchmark_runs`, migration 33) and resume validates compatibility —
-  incompatible resumes are refused, never mixed.
-- CR-114 `audit/historical.py` classifies findings across snapshots via
-  stable fingerprints (existing/moved/new/resolved/recurring; conservative
-  legacy matching only for fingerprint-less findings).
-- CR-115 checkpoints and progress docs updated from actual source.
+## What this tree contains (1.1.5 live qualification)
 
-## Verify (re-run to confirm)
+Uncommitted-at-handoff repairs now in source (qualify before treating as production-proven):
+
+- Native ALS protocol (`coderaven/ai/als_protocol.py`) mapped to read-only `InvestigationInterface`.
+- Removal of the 1024-token ALS generation cap (job 56: 7×1024 think-fill, 0 tools).
+- Specialist routing: Debug V3 for `logic_reviewer`, critic for adversarial, 14B for verification/false-positive.
+- Sequential specialist evidence pack (`AgentOrchestrator.specialist_evidence_brief`).
+- Case-insensitive language filter (`python` vs indexed `Python`).
+- `max_files` truncation prefers source languages over dotfiles/docs **only when truncating**.
+- `verification_budget` support (Station yaml: 8). Still consumed by analyzer style findings unless classification changes.
+- Job recovery finalizes `cancelling` rather than re-queueing abandoned jobs.
+
+These are **not** a completed intelligence qualification. See `LIVE_QUALIFICATION_1_1_5.md`.
+
+## Read in this order
+
+1. This file
+2. `LIVE_QUALIFICATION_1_1_5.md` — measured jobs 56–65
+3. `RUNTIME_FAILURE_ANALYSIS.md` — production-path root causes
+4. `OUTSTANDING_ISSUES.md` — prioritized repairs + acceptance tests
+5. `ARCHITECTURAL_RECOMMENDATIONS.md`
+6. `SANITIZED_RUNTIME_CONFIGURATION.md`
+7. `INSTALL_AND_UPGRADE.md`
+8. `EVIDENCE_MANIFEST.md`
+
+Detailed runtime JSON (job events, tokens, findings) is **not** on GitHub. It lives in the operator handoff archive (see `EVIDENCE_MANIFEST.md`).
+
+## Constraints (do not violate)
+
+- Windows is off-limits for this deployment.
+- Preserve 32768 context length and 600-second **per-request** timeout. Do not silently shrink them. Nested retries currently multiply wall-clock (job 65: ~1800s for one batch).
+- Do not reduce generation `max_tokens` without operator approval.
+- Preserve shared Ollama (`:11434`) and llama.cpp (`:11435`) backends and existing model files.
+- No paid APIs, new credentials, or model downloads unless the operator asks.
+- Do not modify audited repositories (Black Arena live install, Kayock-Voice, etc.). Isolated clones under `data/repos/` are operator state, not product source.
+- AI agreement is not independent proof. Analyzer output is not automatically a software defect.
+- Containment (`bwrap`), inference authorization, and evidence provenance stay fail-closed.
+
+## Immediate engineering focus
+
+P0 — operator-visible reliability:
+
+1. Git clone without `--branch` must checkout `HEAD`, not `FETCH_HEAD`.
+2. Dashboard must show **in-progress** stage (`ai_analysis`), not last completed (`static_analysis` @ 35%).
+3. Provider timeouts must not be retried as “unavailable” for 3×600s, and a failed first batch must not abort remaining batches.
+4. Inference errors must be visible on the job page (timeout, tokens, batch index, retries).
+
+P1 — audit intelligence:
+
+5. Global `review_profile: intelligent_audit` must not silently shrink Full Repository Audit to one specialist.
+6. Work-queue ordering must prefer source over docs even when `max_files` is not truncating.
+7. Analyzer style findings (Ruff `I001`/`UP*`, Bandit `B101`) must not enter `suspected_defect` / verification budget as if they were defects.
+8. Evidence-in-source must not require Bandit’s `NNN     code` line prefixes to appear in the file.
+
+P2 — ALS / specialists:
+
+9. Bryce ALS: end-to-end tool execution inside CodeRaven (still unproven on live jobs).
+10. Do not send thinking models a 1024-token cap; also do not let `<think>` consume the full 4096 budget with no JSON.
+
+## Verify after clone
 
 ```bash
-.venv/bin/pytest tests/test_cr104_115.py -q      # integration-first suite
-.venv/bin/pytest tests/ -q                       # full regression
-.venv/bin/ruff check coderaven/ tests/ scripts/
-.venv/bin/bandit -r coderaven/ -q
-python scripts/package_release.py . 1.1.1        # packaging + checksums
+.venv/bin/pytest tests/test_als_protocol.py tests/test_specialist_routing.py \
+  tests/test_engine.py::test_language_filter_matches_python_case_insensitively \
+  tests/test_engine.py::test_max_files_truncation_prefers_source_over_dotfiles -q
+.venv/bin/pytest tests/ -q   # full regression; expected skips are environment-bound
 ```
 
-## Open gates (environment-bound, honestly pending)
+Live Station/Portable inference is **not** required to compile or unit-test. It is required to close P0 timeout/ALS items.
 
-1. Live-model intelligence qualification (tiers 4-5): structured-output
-   success rate, AI-track recall/precision, adversarial precision gain,
-   patch validity improvements, genuine ablation AI columns.
-2. Strong-containment enforcement (bwrap) on the operator Station.
-3. Live GitHub write actions (DB-level consent verified only).
+## Packaging
 
-## Packaging status
+Use `python scripts/package_release.py . 1.1.5` only after source is final. That script regenerates `SHA256SUMS.sources`, builds the zip, and verifies checksums from a fresh extraction (CR-085).
 
-Kayock-CodeRaven-1.1.1.zip built via the established workflow; inner
-SHA256SUMS.sources verified with zero failures; outer SHA-256 recorded in
-the separate SHA256SUMS file.
+## Prior 1.1.x notes (abbreviated)
 
-
-## Final state (2026-12-01, 1.1.3 packaging complete)
-
-- Deliverable: Kayock-CodeRaven-1.1.3.zip — inner SHA256SUMS.sources
-  verified with zero failures; outer SHA-256 in SHA256SUMS.
-- The validation-bypass defect CLASS is eliminated: one authoritative
-  qualification system (coderaven/benchmarks/qualification.py) with every
-  consumer routed through it (CROSS_CONSUMER_VALIDATION_MATRIX.md).
-- CR-124…CR-131 repaired; corpus fixture packaging defect from 1.1.2
-  found, disclosed and fixed; 1.1.3 packaging verifies corpus presence.
-- Final single uninterrupted regression: 756 collected / 746 passed /
-  10 skipped / 0 failed / 0 error; ruff clean; bandit production scope
-  0 HIGH. A test-isolation defect found only in single-run order was
-  reproduced, fixed (test_phase4_findings.py drives the real lifespan)
-  and re-verified in the same order. The package-readiness gate also
-  caught a stale `__version__` constant (1.0.10 in coderaven/__init__.py
-  vs VERSION 1.1.3) — fixed and re-qualified.
-- Remaining: live-model qualification gates (tiers 4-5) — honestly pending.
-
-
-## Final state (2026-12-01, 1.1.4 complete)
-
-- Deliverable: Kayock-CodeRaven-1.1.4.zip — inner SHA256SUMS.sources
-  verified with zero failures; outer SHA-256 in SHA256SUMS.
-- CR-132…CR-138 repaired inside the ONE authoritative qualification
-  system; no competing validation or patch implementations exist.
-- Final single uninterrupted regression on the release tree: 792
-  collected / 782 passed / 10 skipped / 0 failed / 0 error; ruff clean;
-  bandit production scope 0 HIGH / 1 documented MEDIUM; package readiness
-  PASS (457 archive entries, 254 corpus fixtures, zero checksum
-  failures); browser e2e PASS (honest tiers + pending states visible).
-- Behavioral repair requires executed oracles; the patch evaluator runs
-  the production repair workflow exclusively; execution tiers and
-  containment provenance derive from trusted run-bound records.
-- Live-model qualification gates (tiers 4-5) remain honestly pending.
-- Next: run the genuine local qualification protocol in
-  LIVE_QUALIFICATION.md on an operator Station with a configured local
-  endpoint; the authoritative evaluator will only then publish
-  completed_comparable capability results.
-
-
-## Final state (2026-12-01, 1.1.5 Station qualification)
-
-- CR-139…CR-141 repaired (identity-based behavioral regression;
-  specialized provenance for quantization/review profile/containment;
-  union configuration comparison).
-- Regression: 799 collected / 788 passed / 11 skipped / 0 failed.
-- Genuine inference and strong bwrap live_checks: PASS.
-- Expanded AI 52-defect benchmark: **not completed** in this session
-  (one genuine logic_audit hit the 1200s outer wait after a 2048-token
-  generation). Do not treat that incomplete job as a completed
-  intelligence measurement.
-- Version identifiers: 1.1.5.
+- 1.1.1–1.1.4: CR-104…CR-138, qualification system consolidation, packaging checksum flow.
+- 1.1.5 Station: CR-139…CR-141; live Phi-4 / Portable inference work preceded specialist library and jobs 56–65.
+- Historical packaging claims in older CONTINUE sections remain historical; this handoff supersedes “what to do next”.

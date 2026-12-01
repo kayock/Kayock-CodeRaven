@@ -502,6 +502,17 @@ MIGRATIONS: list[tuple[int, str]] = [
     -- persisted as an immutable JSON manifest before execution.
     ALTER TABLE benchmark_runs ADD COLUMN effective_config_json TEXT;
 """),
+    (31, """
+    -- CR-127 containment was appended to migration 24 AFTER that version had
+    -- already been applied on 1.0.10 databases. Those installs never received
+    -- the column. Idempotent add (see migrate() _ensure_column as well).
+    ALTER TABLE analyzer_runs ADD COLUMN containment TEXT;
+"""),
+    (32, """
+    -- CR-098 scoring reads analyzer_runs.error; the original table never
+    -- defined it. Add it so expanded AI benchmarks can persist case scores.
+    ALTER TABLE analyzer_runs ADD COLUMN error TEXT;
+"""),
 ]
 
 
@@ -611,7 +622,13 @@ class Database:
                     continue
                 t0 = time.time()
                 with self._conn:
-                    self._conn.executescript(script)
+                    try:
+                        self._conn.executescript(script)
+                    except sqlite3.OperationalError as exc:
+                        # Duplicate-column from an in-place edit of an already
+                        # applied migration (e.g. analyzer_runs.containment).
+                        if "duplicate column" not in str(exc).lower():
+                            raise
                     self._conn.execute(
                         "INSERT INTO schema_version (version) VALUES (?)", (version,)
                     )
@@ -631,6 +648,16 @@ class Database:
                         "UPDATE assertion_specs SET status = 'legacy_unpinned' "
                         "WHERE spec_hash IS NULL AND status = 'approved'")
             self._conn.commit()
+            cols = {r["name"] for r in self._conn.execute(
+                "PRAGMA table_info(analyzer_runs)")}
+            if cols:
+                if "containment" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE analyzer_runs ADD COLUMN containment TEXT")
+                if "error" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE analyzer_runs ADD COLUMN error TEXT")
+                self._conn.commit()
 
 
 def utcnow() -> float:

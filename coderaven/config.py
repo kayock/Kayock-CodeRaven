@@ -45,6 +45,7 @@ class AIProviderConfig:
     enabled: bool = False               # disabled until the user configures a real endpoint
     proxy: str | None = None            # CR-043: explicit proxy URL; env proxies are NEVER inherited
     classification_model: str | None = None  # CR-106: optional SAME-PROVIDER model for classification/ack tasks; routing never changes provider
+    specialist_models: dict = field(default_factory=dict)  # role/task -> same-provider model id; routing never changes provider
 
 
 @dataclass

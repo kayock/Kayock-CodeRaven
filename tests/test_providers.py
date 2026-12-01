@@ -173,6 +173,36 @@ def test_structured_output_repair():
     assert json.loads(block)["a"]["b"] == [1, 2]
 
 
+def test_structured_output_repairs_unescaped_evidence_quotes():
+    """Production Qwen specialists quote source in evidence; unescaped
+    double-quotes must not drop the finding."""
+    from coderaven.ai.structured import parse_structured
+
+    raw = (
+        "```json\n"
+        "{\n"
+        '  "findings": [{\n'
+        '    "title": "SQL Injection",\n'
+        '    "severity": "high",\n'
+        '    "confidence": 0.9,\n'
+        '    "category": "security",\n'
+        '    "file_path": "db.py",\n'
+        '    "line_start": 5,\n'
+        '    "evidence": "cur.execute(\\"SELECT * FROM users WHERE name = \'" + username + "\'\\")",\n'
+        '    "explanation": "concatenated SQL"\n'
+        "  }],\n"
+        '  "examined": [{"path": "db.py", "fully_examined": true}],\n'
+        '  "summary": "one defect"\n'
+        "}\n"
+        "```"
+    )
+    parsed = parse_structured(raw)
+    assert parsed is not None
+    assert parsed["findings"][0]["title"] == "SQL Injection"
+    assert "username" in parsed["findings"][0]["evidence"]
+    assert parsed["findings"][0]["file_path"] == "db.py"
+
+
 def test_structured_schema_rejects_bad_severity():
     from coderaven.agents.base import AgentFindingModel
     from pydantic import ValidationError

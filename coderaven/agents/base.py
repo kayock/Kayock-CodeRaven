@@ -224,14 +224,16 @@ class Agent:
     # ------------------------------------------------------------- inference
     async def complete(self, messages: list[Message], *,
                        stream_cb=None,
-                       model_override: str | None = None) -> tuple[LLMResponse, dict]:
+                       model_override: str | None = None,
+                       max_tokens: int | None = None) -> tuple[LLMResponse, dict]:
         """One inference call through the provider manager. ``model_override``
         serves CR-106 task routing (same provider only, decision recorded)."""
         self.calls += 1
         est_in = sum(estimate_tokens(m.content) for m in messages)
         response = await self.manager.chat(
             self.provider_name, messages, model_override or self.model,
-            temperature=self.temperature, max_tokens=self.max_output_tokens,
+            temperature=self.temperature,
+            max_tokens=self.max_output_tokens if max_tokens is None else max_tokens,
             stream_cb=stream_cb, cancel_event=self.cancel_event,
             expected_job_key=self.inference_job_key,
             expected_snapshot_id=self.inference_snapshot_id)
@@ -257,12 +259,26 @@ class Agent:
         delivered paths and never manufactures findings or acknowledgements).
         The provider-native constrained request transmits the schema that
         MATCHES the selected contract."""
-        from coderaven.ai.structured import request_structured
+        from coderaven.ai.structured import request_structured, parse_structured
+        from coderaven.ai.als_protocol import (
+            ALS_INSTRUCTION,
+            als_tool_to_investigation,
+            frame_untrusted_result,
+            is_als_model,
+            parse_als_tool_call,
+        )
 
         resolved = (batch_messages.to_messages(task_prompt)
                     if hasattr(batch_messages, "to_messages")
                     else list(batch_messages))
         messages = [Message("system", self._system()), *resolved]
+        if is_als_model(self.model):
+            als_report, als_meta = await self._analyze_batch_als(
+                messages, batch_messages, ALS_INSTRUCTION,
+                parse_als_tool_call, als_tool_to_investigation,
+                frame_untrusted_result, parse_structured)
+            if als_report is not None or als_meta.get("als_used"):
+                return als_report, als_meta
         compact = getattr(self, "response_mode", "batch") == "compact"
         schema = None
         schema_name = "BatchReport"
@@ -293,6 +309,25 @@ class Agent:
                                             stage="ai_analysis", agent=self.role.key)
             except Exception:
                 cap_state = "probe_error"
+        # WhiteRabbitNeo fills Compact JSON under unconstrained decoding but
+        # routinely exhausts 2k constrained tokens without a closed object.
+        # Keep evidence requirements; do not use provider-native schema.
+        if "whiterabbit" in (self.model or "").lower():
+            constrained = False
+            payload = None
+            cap_state = "disabled_for_wrn_protocol"
+            messages = list(messages) + [Message(
+                "user",
+                "You may request CodeRaven investigation tools via "
+                "followups: [{\"operation\": \"search_text\", "
+                "\"target\": \"...\"}]. Allowed operations: find_symbol, "
+                "find_references, read_range, search_text, find_callers, "
+                "find_tests, inspect_config, inspect_dependencies. "
+                "These are not ALS tool calls. After evidence is returned, "
+                "update findings with quoted source. Empty followups is valid "
+                "only when no further repository lookup is needed. Empty "
+                "findings is valid only when the delivered files contain no "
+                "groundable security defect.")]
         if constrained:
             payload = self._constrained_payload(
                 (schema or BatchReport).model_json_schema(),
@@ -331,6 +366,37 @@ class Agent:
                 delivered = {fs.path for fs in batch_messages.files}
             assembler = BatchAssembler(delivered)
             if report is not None:
+                iface = getattr(self, "_investigation", None)
+                followups = list(getattr(report, "followups", None) or [])
+                meta["model_followups"] = len(followups)
+                if iface is not None and followups:
+                    from coderaven.ai.als_protocol import frame_untrusted_result
+                    executed = 0
+                    framed: list[str] = []
+                    for fu in followups[: max(1, int(getattr(iface, "request_budget", 4)))]:
+                        req = {"operation": fu.operation, "target": fu.target}
+                        if fu.operation == "read_range":
+                            req["path"] = fu.target
+                        outs = iface.execute([req])
+                        executed += 1
+                        framed.extend(frame_untrusted_result(o.to_dict()) for o in outs)
+                    meta["followups_executed"] = executed
+                    if framed:
+                        refine_msgs = list(messages) + [
+                            Message("assistant", (getattr(report, "summary", "") or "followups")[:1500]),
+                            Message("user", "\n".join(framed)
+                                    + "\nUsing only this evidence, respond with CompactBatch JSON. "
+                                    "Do not invent paths. followups must be []."),
+                        ]
+                        refined, rmeta = await request_structured(
+                            self, refine_msgs, schema,
+                            schema_name=schema_name, max_attempts=2,
+                            constrained=False, constrained_payload=None,
+                            db=getattr(self, "db", None),
+                            job_id=getattr(self, "job_id", None))
+                        meta["followup_refine"] = rmeta.get("outcome")
+                        if refined is not None:
+                            report = refined
                 for f in report.findings:
                     assembler.add_compact_finding(f)
                 meta["routing_findings"] = {
@@ -387,6 +453,104 @@ class Agent:
             else:
                 meta["assembler"] = {"failed": True}
         return report, meta
+
+    async def _analyze_batch_als(self, messages, batch_messages, instruction,
+                                 parse_als_tool_call, als_tool_to_investigation,
+                                 frame_untrusted_result, parse_structured):
+        """Native ALS investigation loop. Never treats ALS tool JSON as
+        CompactBatch findings. Constrained OpenAI-style schemas are not used."""
+        from coderaven.ai.compact_schemas import BatchAssembler, CompactBatchResponse
+        from coderaven.ai.structured import validate_model
+
+        meta = {"als_used": True, "als_calls": 0, "als_refused": 0,
+                "outcome": "failed", "protocol": "als_text_helper",
+                "constrained": False}
+        iface = getattr(self, "_investigation", None)
+        transcript = list(messages)
+        transcript.append(Message("user", instruction))
+        delivered = set()
+        if hasattr(batch_messages, "files"):
+            delivered = {fs.path for fs in batch_messages.files}
+        assembler = BatchAssembler(delivered)
+        budget = 6
+        if iface is not None:
+            budget = max(1, int(getattr(iface, "request_budget", 6)))
+        for _step in range(budget + 1):
+            # Use the provider generation budget. A 1024-token cap left Bryce
+            # stuck in <think> (job 56: 7×1024, empty post-think content).
+            response, _usage = await self.complete(transcript)
+            meta["als_calls"] += 1
+            text = (response.content or "").strip()
+            if not text:
+                text = (getattr(response, "reasoning", None) or "").strip()
+            tool, args, err = parse_als_tool_call(text)
+            if err or not tool:
+                meta["als_refused"] += 1
+                meta.setdefault("als_steps", []).append(
+                    {"step": _step, "ok": False, "error": err or "no tool",
+                     "chars": len(text)})
+                if getattr(self, "events", None) is not None:
+                    self.events.publish(
+                        self.job_id, "warning",
+                        f"ALS response not a tool call ({err or 'no tool'}); "
+                        f"chars={len(text)}",
+                        stage="ai_analysis", agent=self.role.key,
+                        data={"step": _step, "error": err or "no tool",
+                              "chars": len(text), "preview": text[:240]})
+                transcript.append(Message("assistant", text[:2000]))
+                transcript.append(Message(
+                    "user",
+                    (err or "unrecognized ALS response")
+                    + "\nClose any thinking block, then emit one ALS JSON "
+                      "object {\"tool\",\"args\"} with no markdown."))
+                continue
+            if tool == "report":
+                payload = {"findings": args.get("findings") or [],
+                           "examined": args.get("examined") or [],
+                           "limitations": args.get("limitations") or [],
+                           "summary": args.get("summary") or ""}
+                report = validate_model(payload, CompactBatchResponse)
+                if report is None:
+                    data = parse_structured(text)
+                    report = validate_model(data, CompactBatchResponse) if data else None
+                if report is None:
+                    meta["outcome"] = "failed"
+                    meta["stage_errors"] = ["ALS report did not match CompactBatchResponse"]
+                    return None, meta
+                for f in report.findings:
+                    assembler.add_compact_finding(f)
+                assembler.add_examinations(report)
+                built = assembler.build(summary=report.summary)
+                meta["outcome"] = "first_pass"
+                meta["parse_ok"] = True
+                return built, meta
+            req = als_tool_to_investigation(tool, args)
+            if iface is None or req is None:
+                meta["als_refused"] += 1
+                transcript.append(Message("assistant", text[:2000]))
+                transcript.append(Message(
+                    "user", "investigation interface unavailable; call report."))
+                continue
+            outcomes = iface.execute([req])
+            framed = [frame_untrusted_result(o.to_dict()) for o in outcomes]
+            hits = sum(len(o.results or []) for o in outcomes)
+            meta.setdefault("als_steps", []).append(
+                {"step": _step, "ok": True, "tool": tool,
+                 "target": req.get("target"), "hits": hits,
+                 "errors": [o.error for o in outcomes if o.error]})
+            if getattr(self, "events", None) is not None:
+                self.events.publish(
+                    self.job_id, "info",
+                    f"ALS tool {tool} target={req.get('target')!r} "
+                    f"hits={hits} ok={all(o.ok for o in outcomes)}",
+                    stage="ai_analysis", agent=self.role.key,
+                    data={"tool": tool, "target": req.get("target"),
+                          "hits": hits})
+            transcript.append(Message("assistant", text[:2000]))
+            transcript.append(Message("user", "\n".join(framed) + "\n" + instruction))
+        meta["outcome"] = "failed"
+        meta["stage_errors"] = ["ALS investigation budget exhausted without report"]
+        return None, meta
 
     def _system(self) -> str:
         from coderaven.agents.roles import system_prompt

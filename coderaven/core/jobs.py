@@ -47,14 +47,26 @@ class JobManager:
         self._pump_task = asyncio.create_task(self._pump(), name="coderaven-job-pump")
 
     def _recover(self) -> None:
-        rows = self.db.query("SELECT id, status, stage FROM jobs WHERE status IN ('running','cancelling')")
+        cancelling = self.db.query(
+            "SELECT id, stage FROM jobs WHERE status = 'cancelling'")
+        for row in cancelling:
+            self.db.update("jobs", row["id"], {
+                "status": "cancelled", "finished_at": time.time(),
+            })
+            self.events.publish(row["id"], "warning",
+                                "server restarted while cancellation was in "
+                                "progress; job marked cancelled (history preserved, "
+                                "not re-queued)",
+                                stage="recovery")
+        rows = self.db.query("SELECT id, status, stage FROM jobs WHERE status = 'running'")
         for row in rows:
             self.db.update("jobs", row["id"], {"status": "queued", "error": None})
             self.events.publish(row["id"], "warning",
                                 f"server restarted during stage '{row['stage']}'; job re-queued "
                                 f"and will resume from its last checkpoint",
                                 stage="recovery")
-        log.info("recovery: %d interrupted job(s) re-queued", len(rows))
+        log.info("recovery: %d interrupted job(s) re-queued, %d cancellation(s) finalized",
+                 len(rows), len(cancelling))
 
     async def shutdown(self) -> None:
         self._shutdown = True
@@ -137,10 +149,20 @@ class JobManager:
         row = self.db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
         if not row or row["status"] in ("cancelled", "completed", "failed"):
             return False
+        task = self._tasks.get(job_id)
+        live = task is not None and not task.done()
+        if row["status"] in ("queued", "paused") and not live:
+            self.db.update("jobs", job_id, {
+                "cancel_requested": 1, "status": "cancelled",
+                "finished_at": time.time(),
+            })
+            self.events.publish(job_id, "warning",
+                                "job cancelled before execution (history preserved)",
+                                stage="cancelled")
+            return True
         self.db.update("jobs", job_id, {"cancel_requested": 1, "status": "cancelling"})
         self.events.publish(job_id, "warning", "cancellation requested", stage="cancel")
-        task = self._tasks.get(job_id)
-        if task and not task.done():
+        if live:
             task.cancel()
         return True
 

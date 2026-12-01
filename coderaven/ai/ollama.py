@@ -74,6 +74,7 @@ class OllamaProvider(BaseProvider):
             "model": model,
             "messages": [m.to_dict() for m in messages],
             "stream": stream_cb is not None,
+            "keep_alive": 0,
             "options": {
                 "temperature": temperature,
                 "num_ctx": int(getattr(self.cfg, "context_length", 8192)),

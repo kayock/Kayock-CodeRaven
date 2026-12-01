@@ -44,6 +44,24 @@ PROVIDER_TYPES = {
 }
 
 
+def model_inventory_contains(offered: set[str], requested: str) -> bool:
+    """Ollama lists ``name:latest`` while config often uses the bare tag.
+
+    Matching is exact plus the Ollama default-tag equivalence
+    ``foo`` ↔ ``foo:latest``. Other explicit tags are not aliases.
+    """
+    if not requested:
+        return False
+    if requested in offered:
+        return True
+    aliases = {requested}
+    if requested.endswith(":latest"):
+        aliases.add(requested[: -len(":latest")])
+    elif ":" not in requested:
+        aliases.add(requested + ":latest")
+    return bool(aliases & offered)
+
+
 @dataclass(frozen=True)
 class InferenceAuthorization:
     """CR-037/048: immutable inference authorization bound to its issuing
@@ -433,7 +451,7 @@ class ProviderManager:
                     "error": "endpoint returned an EMPTY model inventory — model identity "
                              "cannot be verified; pass allow_unverified_model_discovery "
                              "consent to proceed with an explicitly unverified model"}
-        if resolved_model not in ids:
+        if not model_inventory_contains(ids, resolved_model):
             return {"ok": False, "verified": False, "status": "model_not_offered",
                     "model": resolved_model, "endpoint": getattr(provider.cfg, "base_url", ""),
                     "external": self.is_external(provider.name),

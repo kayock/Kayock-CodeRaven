@@ -28,7 +28,11 @@ def test_python_symbols():
 
 
 def test_tree_sitter_symbols_js():
-    pytest.importorskip("tree_sitter_languages")
+    try:
+        from coderaven.repo.languages import get_tree_sitter_parser
+        get_tree_sitter_parser("javascript")
+    except Exception:
+        pytest.skip("no Tree-sitter javascript grammar available")
     idx = Indexer([".git"], 100000, 1000, "/tmp/cr-test-cache")
     src = "function hello(a) {\n  return a;\n}\n"
     syms = idx.extract_symbols("a.js", "javascript", src)
@@ -96,3 +100,31 @@ def test_incremental_symbol_cache(tmp_path):
     second = idx.extract_symbols("m.py", "python", src)
     assert first == second
     assert list(cache_dir.rglob("*.json")), "cache files should be written"
+
+
+def test_cached_go_deps_without_file_path_are_repaired(tmp_path):
+    cache_dir = tmp_path / "cache"
+    idx = Indexer([".git"], 100000, 1000, str(cache_dir))
+    src = 'package api\n\nimport (\n    "fmt"\n)\n'
+    fp = __import__("coderaven.core.cache", fromlist=["ResultCache"]).ResultCache.fingerprint(
+        "deps", "api.go", "go", src)
+    idx.cache.put("deps", fp, [{"module": "fmt", "kind": "import",
+                                "relative": False, "external": True}])
+    deps = idx.extract_dependencies("api.go", "go", src)
+    assert deps and deps[0]["file_path"] == "api.go"
+
+
+def test_go_deps_include_file_path():
+    idx = Indexer([".git"], 100000, 1000, "/tmp/cr-test-cache")
+    src = 'package api\n\nimport (\n    "fmt"\n    "os"\n)\n'
+    deps = idx.extract_dependencies("api.go", "go", src)
+    assert deps
+    assert all("file_path" in d and d["file_path"] == "api.go" for d in deps)
+
+
+def test_analyzer_runs_containment_column(ctx):
+    """1.0.10 databases missed analyzer_runs.containment after it was edited
+    into already-applied migration 24. Migration 31 must restore it."""
+    cols = {r["name"] for r in ctx.db.query("PRAGMA table_info(analyzer_runs)")}
+    assert "containment" in cols
+    assert "error" in cols

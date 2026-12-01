@@ -23,56 +23,146 @@ T = TypeVar("T", bound=BaseModel)
 
 def extract_json_block(text: str) -> str | None:
     """Find the outermost JSON object/array in a model response, tolerating
-    markdown fences and stray prose."""
+    markdown fences and stray prose.
+
+    Fenced bodies are returned as a whole so later repair can fix unescaped
+    quotes inside evidence strings. A balanced-brace walk is used only when
+    there is no fence; a last-brace fallback preserves truncated walks.
+    """
     if not text:
         return None
     fence = re.search(r"```(?:json)?\s*(.+?)```", text, re.DOTALL)
     if fence:
-        text = fence.group(1).strip()
+        body = fence.group(1).strip()
+        if body[:1] in "{[":
+            return body
+        text = body
     else:
         text = text.strip()
-    for opener, closer in (("{", "}"), ("[", "]")):
-        start = text.find(opener)
-        if start == -1:
-            continue
-        depth = 0
-        in_str = False
-        esc = False
-        for i in range(start, len(text)):
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
+
+    def _walk(src: str) -> str | None:
+        for opener, closer in (("{", "}"), ("[", "]")):
+            start = src.find(opener)
+            if start == -1:
                 continue
+            depth = 0
+            in_str = False
+            esc = False
+            for i in range(start, len(src)):
+                ch = src[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                    continue
+                if ch == '"':
+                    in_str = True
+                elif ch == opener:
+                    depth += 1
+                elif ch == closer:
+                    depth -= 1
+                    if depth == 0:
+                        return src[start:i + 1]
+        return None
+
+    walked = _walk(text)
+    if walked:
+        try:
+            json.loads(walked)
+            return walked
+        except json.JSONDecodeError:
+            pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        return text[start:end + 1]
+    start = text.find("[")
+    end = text.rfind("]")
+    if start != -1 and end > start:
+        return text[start:end + 1]
+    return walked
+
+
+def _escape_inner_quotes(candidate: str) -> str:
+    """Escape unescaped double quotes that sit inside JSON string values.
+
+    Models quoting source code in ``evidence`` often emit a literal ``"``
+    that is not JSON-escaped. That must not discard the finding: the
+    characters already produced by the model are preserved, only the
+    surrounding JSON syntax is repaired. A quote is treated as a real
+    string terminator only when the next non-space character is a JSON
+    delimiter (``,``, ``}``, ``]``, or ``:``).
+    """
+    out: list[str] = []
+    in_str = False
+    esc = False
+    i = 0
+    n = len(candidate)
+    while i < n:
+        ch = candidate[i]
+        if not in_str:
+            out.append(ch)
             if ch == '"':
                 in_str = True
-            elif ch == opener:
-                depth += 1
-            elif ch == closer:
-                depth -= 1
-                if depth == 0:
-                    return text[start:i + 1]
-    return None
+            i += 1
+            continue
+        if esc:
+            out.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\":
+            out.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and candidate[j] in " \t\r\n":
+                j += 1
+            if j >= n or candidate[j] in ",}]:":
+                out.append(ch)
+                in_str = False
+                i += 1
+                continue
+            out.append("\\")
+            out.append('"')
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def repair_json(candidate: str) -> str | None:
-    """Deterministic repairs: trailing commas, smart quotes, single quotes."""
+    """Deterministic repairs: trailing commas, smart quotes, inner quotes, single quotes."""
     fixed = candidate.replace("\u201c", '"').replace("\u201d", '"').replace("\u2019", "'")
     fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
-    # single-quoted keys/strings -> double quotes (best effort, ASCII only)
-    if not re.search(r':\s*"', fixed) and "'" in fixed:
-        fixed = fixed.replace("'", '"')
     # strip line comments
     fixed = re.sub(r"^\s*//.*$", "", fixed, flags=re.MULTILINE)
-    try:
-        json.loads(fixed)
-        return fixed
-    except json.JSONDecodeError:
-        return None
+    for variant in (fixed, _escape_inner_quotes(fixed)):
+        try:
+            json.loads(variant)
+            return variant
+        except json.JSONDecodeError:
+            continue
+    # single-quoted keys/strings -> double quotes (best effort, ASCII only)
+    if not re.search(r':\s*"', fixed) and "'" in fixed:
+        swapped = fixed.replace("'", '"')
+        try:
+            json.loads(swapped)
+            return swapped
+        except json.JSONDecodeError:
+            escaped = _escape_inner_quotes(swapped)
+            try:
+                json.loads(escaped)
+                return escaped
+            except json.JSONDecodeError:
+                return None
+    return None
 
 
 def parse_structured(text: str) -> object | None:
@@ -163,7 +253,9 @@ async def ask_json[T: BaseModel](agent, prompt_messages: list, schema: type[T], 
 CORRECTION_PARSE = (
     "Your previous response was not parseable JSON.\n"
     "Respond again with ONLY one valid JSON object matching the schema. "
-    "No prose, no markdown fences, no trailing commas."
+    "No prose, no markdown fences, no trailing commas. "
+    "If evidence quotes source code, JSON-escape every double-quote and "
+    "backslash inside string values (use \\\" and \\\\)."
 )
 CORRECTION_SCHEMA = (
     "Your previous response was valid JSON but did NOT match the required "

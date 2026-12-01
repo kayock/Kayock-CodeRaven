@@ -84,6 +84,9 @@ class CompactBatchResponse(BaseModel):
     examined: list[SourceExaminationAck] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     summary: str = ""
+    # Optional model-requested investigation ops. Executed only through
+    # InvestigationInterface; unknown operations are refused.
+    followups: list["EvidenceRequest"] = Field(default_factory=list)
 
 
 class SourceExaminationAck(BaseModel):

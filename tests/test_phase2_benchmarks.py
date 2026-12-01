@@ -340,3 +340,24 @@ class TestComparativeEvaluation:
         assert (agg["recall"] or 0) <= 1.0
         clean = results["clean_controls"]
         assert "js_clean_util" in clean["cases"]
+
+
+def test_activation_summary_handles_none_counts():
+    """A completed 52-defect run failed HTTP aggregation because min() of
+    None changed_files is TypeError. Missing counts stay None."""
+    from coderaven.benchmarks.runner import _activation_summary
+
+    summary = _activation_summary({
+        "a": {"constrained_requests": 1, "changed_files": None,
+              "graph_channel": True, "adaptive_plan": True,
+              "verification_mode": "focused", "merge_strategy": "layered",
+              "incremental": False},
+        "b": {"constrained_requests": 3, "changed_files": None,
+              "graph_channel": False, "adaptive_plan": True,
+              "verification_mode": "focused", "merge_strategy": "layered",
+              "incremental": False},
+    })
+    assert summary["constrained_requests"] == {"min": 1, "max": 3}
+    assert summary["changed_files"] == {"min": None, "max": None}
+    assert summary["adaptive_plan_any"] is True
+    assert summary["graph_channel_any"] is True

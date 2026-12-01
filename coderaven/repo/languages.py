@@ -87,12 +87,27 @@ def language_for_content(path: Path, head: bytes) -> tuple[str | None, str | Non
     return lang, grammar
 
 
+def get_tree_sitter_parser(grammar: str):
+    """Return a Tree-sitter parser for ``grammar``.
+
+    ``tree_sitter_languages`` does not ship wheels for Python 3.12+ (including
+    Station's 3.14 runtime). Prefer the maintained ``tree_sitter_language_pack``
+    package, then fall back to the legacy module when present.
+    """
+    try:
+        from tree_sitter_language_pack import get_parser as _get_parser
+        return _get_parser(grammar)
+    except Exception:
+        pass
+    import tree_sitter_languages as tsl
+    return tsl.get_parser(grammar)
+
+
 def grammar_available(grammar: str | None) -> bool:
     if not grammar:
         return False
     try:
-        import tree_sitter_languages
-        tree_sitter_languages.get_parser(grammar)
+        get_tree_sitter_parser(grammar)
         return True
     except Exception:
         return False

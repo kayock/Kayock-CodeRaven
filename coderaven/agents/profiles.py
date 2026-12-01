@@ -139,7 +139,119 @@ def production_plan(db, snapshot_id: int, mode_roles: list[str], profile_key: st
             "reasons": reasons}
 
 
-def route_task_for_agent(manager, provider_name: str | None, task: str) -> dict:
+# Operator specialist_models keys (same provider only) plus role aliases.
+ROLE_SPECIALIST_ALIASES: dict[str, tuple[str, ...]] = {
+    "logic_reviewer": ("logic", "debug", "python_review", "general"),
+    "security_reviewer": ("security", "vulnerability", "investigation", "general"),
+    "adversarial_reviewer": ("adversarial", "false_positive", "general"),
+    "finding_verifier": ("false_positive", "adversarial", "general"),
+    "repository_architect": ("cross_file", "complex_reasoning", "general"),
+    "architect": ("cross_file", "complex_reasoning", "general"),
+    "concurrency_reviewer": ("logic", "debug", "general"),
+    "dependency_reviewer": ("vulnerability", "general"),
+    "database_reviewer": ("security", "vulnerability", "general"),
+    "api_reviewer": ("security", "general"),
+    "frontend_reviewer": ("security", "general"),
+    "test_reviewer": ("python_review", "logic", "general"),
+    "performance_reviewer": ("logic", "general"),
+    "packaging_reviewer": ("general",),
+    "regression_reviewer": ("patch", "general"),
+    "documentation_reviewer": ("general",),
+    "audit_coordinator": ("general",),
+}
+
+TASK_SPECIALIST_ALIASES: dict[str, tuple[str, ...]] = {
+    "classification": ("classification",),
+    "review": (),
+    "python_review": ("python_review", "general"),
+    "security": ("security", "vulnerability", "investigation", "general"),
+    "vulnerability": ("vulnerability", "security", "investigation", "general"),
+    "investigation": ("investigation", "security", "general"),
+    "logic": ("logic", "debug", "general"),
+    "debug": ("debug", "logic", "general"),
+    "cross_file": ("cross_file", "complex_reasoning", "general"),
+    "adversarial": ("adversarial", "false_positive", "general"),
+    "false_positive": ("false_positive", "adversarial", "general"),
+    "patch": ("patch", "general"),
+    "complex_reasoning": ("complex_reasoning", "cross_file", "general"),
+}
+
+
+def provider_config(manager, provider_name: str | None):
+    cfg = getattr(manager, "config", None)
+    if cfg is None:
+        return None
+    name = provider_name or (
+        manager.default_provider_name() if hasattr(manager, "default_provider_name") else None)
+    return next((p for p in getattr(cfg, "providers", []) or [] if p.name == name), None)
+
+
+def declared_routing_models(pcfg) -> list[str]:
+    """Same-provider models the operator explicitly configured for routing."""
+    if pcfg is None:
+        return []
+    seen: list[str] = []
+    for value in (
+            getattr(pcfg, "classification_model", None),
+            *list((getattr(pcfg, "specialist_models", None) or {}).values())):
+        if value and value not in seen:
+            seen.append(value)
+    return seen
+
+
+def resolve_specialist_model(pcfg, *, role_key: str | None = None,
+                             task: str | None = None) -> dict:
+    """Pick a configured same-provider specialist. Never invents a model."""
+    mapping = dict(getattr(pcfg, "specialist_models", None) or {}) if pcfg else {}
+    default = getattr(pcfg, "default_model", "") if pcfg else ""
+    cls_model = getattr(pcfg, "classification_model", None) if pcfg else None
+    keys: list[str] = []
+    if role_key:
+        keys.append(role_key)
+        keys.extend(ROLE_SPECIALIST_ALIASES.get(role_key, ()))
+    if task:
+        keys.append(task)
+        keys.extend(TASK_SPECIALIST_ALIASES.get(task, ()))
+    if task == "classification" and cls_model:
+        if cls_model != default:
+            return {"model": cls_model,
+                    "reason": (f"classification task routed to configured "
+                               f"same-provider model {cls_model!r}")}
+    for key in keys:
+        model = mapping.get(key)
+        if not model:
+            continue
+        if model == default:
+            return {"model": None,
+                    "reason": f"configured specialist {key!r} is the provider default"}
+        return {"model": model,
+                "reason": (f"task/role {role_key or task!r} routed to configured "
+                           f"same-provider specialist {model!r} (key {key!r})")}
+    return {"model": None, "reason": "task uses the provider default model"}
+
+
+def overlay_specialist_model(manager, role_key: str, kwargs: dict,
+                             task: str | None = None) -> dict:
+    """Return Agent kwargs with a specialist model when one is configured.
+
+    An explicit non-default job model is an operator override (qualification,
+    single-model audits) and is not replaced. The provider default is not an
+    override — specialists still apply so production routing is real.
+    """
+    out = dict(kwargs or {})
+    pcfg = provider_config(manager, out.get("provider_name"))
+    default = getattr(pcfg, "default_model", "") if pcfg else ""
+    if out.get("model") and default and out["model"] != default:
+        return out
+    routed = resolve_specialist_model(pcfg, role_key=role_key, task=task)
+    model = routed.get("model")
+    if model:
+        out["model"] = model
+    return out
+
+
+def route_task_for_agent(manager, provider_name: str | None, task: str,
+                         role_key: str | None = None) -> dict:
     """CR-106: resolve task routing among CONFIGURED same-provider models.
     Refuses (never routes) when the task would change provider or when
     routing is disabled — the refusal reason is recorded, not silent."""
@@ -154,15 +266,7 @@ def route_task_for_agent(manager, provider_name: str | None, task: str) -> dict:
     if provider is None:
         return {"model": None, "reason": "provider unavailable — no routing"}
     pcfg = next((p for p in manager.config.providers if p.name == provider.name), None)
-    cls_model = getattr(pcfg, "classification_model", None) if pcfg else None
-    default = getattr(pcfg, "default_model", "") if pcfg else ""
-    if task == "classification" and cls_model and cls_model != default:
-        return {"model": cls_model,
-                "reason": (f"classification task routed to configured "
-                           f"same-provider model {cls_model!r} (provider "
-                           f"{provider.name!r} unchanged)")}
-    return {"model": None,
-            "reason": "task uses the provider default model"}
+    return resolve_specialist_model(pcfg, role_key=role_key, task=task)
 
 
 def risk_based_plan(db, snapshot_id: int, files: list[dict], *,

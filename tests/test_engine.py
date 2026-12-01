@@ -164,6 +164,42 @@ def test_cancel_job(ctx, sample_repo):
     assert row["status"] == "cancelled"  # engine marks cancellation before propagating
 
 
+def test_language_filter_matches_python_case_insensitively():
+    from types import SimpleNamespace
+
+    from coderaven.audit.engine import AuditEngine
+
+    engine = object.__new__(AuditEngine)
+    mode = SimpleNamespace(scope="all")
+    files = [{"path": "sql_vuln.py", "language": "Python"},
+             {"path": "README.md", "language": "Markdown"}]
+    paths = AuditEngine._select_targets(
+        engine, {}, mode, {"languages": ["python"], "max_files": 10}, files)
+    assert paths == ["sql_vuln.py"]
+    paths_md = AuditEngine._select_targets(
+        engine, {}, mode, {"languages": ["markdown"], "max_files": 10}, files)
+    assert paths_md == ["README.md"]
+
+
+def test_max_files_truncation_prefers_source_over_dotfiles():
+    from types import SimpleNamespace
+
+    from coderaven.audit.engine import AuditEngine
+
+    engine = object.__new__(AuditEngine)
+    mode = SimpleNamespace(scope="all")
+    files = [
+        {"path": ".github/workflows/ci.yml", "language": "YAML"},
+        {"path": ".gitignore", "language": None},
+        {"path": "ARCHITECTURE.md", "language": "Markdown"},
+        {"path": "black_arena/storage/db.py", "language": "Python"},
+        {"path": "black_arena/server/api.py", "language": "Python"},
+    ]
+    paths = AuditEngine._select_targets(
+        engine, {}, mode, {"max_files": 2}, files)
+    assert paths == ["black_arena/server/api.py", "black_arena/storage/db.py"]
+
+
 def test_regression_compare(ctx, sample_repo):
     job1 = _make_job(ctx, sample_repo)
     run_job_sync(ctx, job1)

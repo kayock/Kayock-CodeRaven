@@ -209,8 +209,10 @@ class AuditEngine:
             langs = job_cfg.get("languages") or []
             if not langs:
                 return paths
+            wanted = {str(x).strip().lower() for x in langs if str(x).strip()}
             lang_by_path = {f["path"]: f.get("language") for f in files}
-            return [p for p in paths if lang_by_path.get(p) in langs]
+            return [p for p in paths
+                    if str(lang_by_path.get(p) or "").strip().lower() in wanted]
 
         if scope == "changed":
             paths = self._changed_paths(job, files)
@@ -229,6 +231,20 @@ class AuditEngine:
         else:
             paths = all_paths
         paths = lang_filter(paths)
+        if len(paths) > limit:
+            lang_by_path = {
+                f["path"]: str(f.get("language") or "").strip().lower()
+                for f in files}
+            code = {
+                "python", "javascript", "typescript", "go", "rust", "java",
+                "c", "cpp", "c++", "ruby", "php", "csharp", "c#", "kotlin",
+                "swift", "scala", "shell", "bash", "ts", "tsx", "jsx",
+            }
+            def rank(path: str) -> tuple:
+                lang = lang_by_path.get(path, "")
+                dotted = path.startswith(".")
+                return (1 if dotted else 0, 0 if lang in code else 1, path)
+            paths = sorted(paths, key=rank)
         return paths[:limit]
 
     @staticmethod
@@ -292,7 +308,8 @@ class AuditEngine:
             self.db.insert("analyzer_runs", {
                 "job_id": job_id, "analyzer_id": analyzer_id,
                 "status": result.status, "finding_count": result.finding_count,
-                "containment": tier, "ts": time.time()})
+                "containment": tier, "error": result.error,
+                "ts": time.time()})
             if result.status == "completed":
                 covered = [f["path"] for f in files if self._analyzer_covers(analyzer_id, f)]
                 self.coverage.record_analyzer(job_id, covered, analyzer_id)
@@ -471,11 +488,15 @@ class AuditEngine:
         # pre-authorized here or routing is refused later, fail closed.
         _allowed_models = None
         if getattr(self.cfg.audit, "adaptive_routing", False):
+            from coderaven.agents.profiles import declared_routing_models
+
             _pcfg = next((p for p in self.manager.config.providers
                           if p.name == provider_name), None)
-            _cls = getattr(_pcfg, "classification_model", None) if _pcfg else None
-            if _cls and _cls != prep.get("model"):
-                _allowed_models = [_cls]
+            _job_model = prep.get("model")
+            _declared = [m for m in declared_routing_models(_pcfg)
+                         if m and m != _job_model]
+            if _declared:
+                _allowed_models = _declared
         with self.manager.inference_context(
                 job_key=f"job:{job_id}", provider=provider_name,
                 model=prep.get("model"),

@@ -95,9 +95,26 @@ def check_genuine_inference(endpoint: str | None = None,
     # is the configuration act (providers default to disabled until a real
     # endpoint is configured); context_length/timeout stay at the configured
     # defaults and are never overridden here
-    cfg.providers = [AIProviderConfig(name="qual-live", type=provider_type,
-                                      base_url=endpoint, default_model=model,
-                                      enabled=True)]
+    src = next((p for p in cfg.providers if p.enabled), None) or (
+        cfg.providers[0] if cfg.providers else None)
+    cfg.providers = [AIProviderConfig(
+        name="qual-live", type=provider_type, base_url=endpoint,
+        default_model=model, enabled=True,
+        context_length=getattr(src, "context_length", 32768) or 32768,
+        temperature=getattr(src, "temperature", 0.2),
+        timeout=getattr(src, "timeout", 600) or 600,
+        max_tokens_per_call=getattr(src, "max_tokens_per_call", 2048) or 2048,
+    )]
+    # Explicit --endpoint is the configuration act. If that endpoint is
+    # RFC1918 LAN (Portable), authorize its host — live_checks previously
+    # omitted trusted_lan and refused genuine LAN inference.
+    from urllib.parse import urlparse
+    from coderaven.ai.manager import classify_endpoint
+    endpoint_host = (urlparse(endpoint).hostname or "").lower()
+    trusted = list(cfg.audit.trusted_lan_endpoints or [])
+    if endpoint_host and classify_endpoint(endpoint) == "lan" and endpoint_host not in trusted:
+        trusted.append(endpoint_host)
+    cfg.audit.trusted_lan_endpoints = trusted
 
     from coderaven.api.context import build_context
 
@@ -140,7 +157,8 @@ def check_genuine_inference(endpoint: str | None = None,
     async def _completion():
         with manager.inference_context(job_key=QUAL_JOB_KEY,
                                        provider="qual-live",
-                                       model=model, scope="audit"):
+                                       model=model, scope="audit",
+                                       trusted_lan=list(cfg.audit.trusted_lan_endpoints or [])):
             t0 = time.monotonic()
             resp = await manager.chat(
                 "qual-live",

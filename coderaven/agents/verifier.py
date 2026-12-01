@@ -1187,10 +1187,15 @@ class VerificationEngine:
                          cancel_event: asyncio.Event | None = None,
                          propagate_authorization_errors: bool = False,
                          focused: bool = True) -> VerificationVerdict | None:
+        from coderaven.agents.profiles import overlay_specialist_model
+
         agent = Agent("finding_verifier", self.manager, self.db, self.events,
                       finding["job_id"], max_output_tokens=self.cfg.agent_output_max_tokens,
                       inference_snapshot_id=finding.get("snapshot_id"),
-                      **self._job_provider_kwargs(finding.get("job_id")))
+                      **overlay_specialist_model(
+                          self.manager, "finding_verifier",
+                          self._job_provider_kwargs(finding.get("job_id")),
+                          task="false_positive"))
         agent.start_run()
         try:
             # Phase 5.1: focused investigation pack — exact affected source,

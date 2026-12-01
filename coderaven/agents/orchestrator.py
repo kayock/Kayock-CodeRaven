@@ -17,6 +17,11 @@ import time
 
 from coderaven.agents.base import Agent
 from coderaven.agents.context import ContextBuilder
+from coderaven.agents.profiles import (
+    overlay_specialist_model,
+    provider_config,
+    resolve_specialist_model,
+)
 from coderaven.agents.roles import ROLE_MAP
 from coderaven.analyzers.base import Finding
 from coderaven.audit.findings import finding_row, make_uid
@@ -155,7 +160,10 @@ class AgentOrchestrator:
         valid_files = {f["path"] for f in self.snap.files(snapshot_id)}
         snapshot_root = self.snap.snapshot_dir(snapshot_id)
 
-        groups = self.ctx.group_items(pending, item_budget)
+        # Keep 32K context; still bound files-per-call so 600s timeout can
+        # cover prefill+generation on CPU/P2000 (job 58: 8 files / 17k prompt
+        # exhausted 600s before a closed JSON object).
+        groups = self.ctx.group_items(pending, item_budget, max_items=4)
         total_groups = len(groups)
         batch_idx = 0
         try:
@@ -203,19 +211,32 @@ class AgentOrchestrator:
                             stats["retrieval"]["delivered_chars"] += len(focused)
                     except Exception as exc:
                         stats["retrieval"]["error"] = str(exc)[:200]
+                agent._investigation = self._investigation
                 report, meta = await agent.analyze_batch(batch, task_prompt)
                 if report is None:
                     stats["failed_batches"] += 1
                     failed_ids = [it["id"] for it in group]
                     stats["failed_items"].extend(failed_ids)
+                    if meta.get("als_used"):
+                        stats["als_failed"] = True
+                        why = (meta.get("stage_errors") or ["ALS loop produced no report"])[-1]
+                        msg = (f"{agent.role.title}: ALS investigation failed "
+                               f"({meta.get('outcome')}: {why}); "
+                               f"calls={meta.get('als_calls')} "
+                               f"refused={meta.get('als_refused')} "
+                               f"tools={len(meta.get('als_steps') or [])} — items "
+                               f"{failed_ids} remain PENDING")
+                    else:
+                        msg = (
+                            f"{agent.role.title}: batch {batch_idx} produced invalid JSON "
+                            f"after {meta.get('attempts', 0)} attempts — items "
+                            f"{failed_ids} remain PENDING in the work queue and are "
+                            "not counted as examined")
                     self.events.publish(
-                        agent.job_id, "error",
-                        f"{agent.role.title}: batch {batch_idx} produced invalid JSON "
-                        f"after {meta.get('attempts', 0)} attempts — items "
-                        f"{failed_ids} remain PENDING in the work queue and are "
-                        "not counted as examined",
+                        agent.job_id, "error", msg,
                         stage="ai_analysis", agent=agent.role.key,
-                        data={"failed_items": failed_ids})
+                        data={"failed_items": failed_ids, "als": meta.get("als_used"),
+                              "als_steps": meta.get("als_steps")})
                     if checkpoint_cb:
                         checkpoint_cb({"failed_items": failed_ids})
                     continue
@@ -335,7 +356,10 @@ class AgentOrchestrator:
                                  f"{stats['failed_batches']} batch(es) failed; "
                                  "failed items remain in the durable work queue")
             else:
-                agent.finish_run("failed", "every batch failed structured-output validation")
+                if stats.get("als_failed"):
+                    agent.finish_run("failed", "ALS investigation produced no report")
+                else:
+                    agent.finish_run("failed", "every batch failed structured-output validation")
         except asyncio.CancelledError:
             agent.finish_run("interrupted", "cancelled")
             stats["cancelled"] = True
@@ -348,6 +372,36 @@ class AgentOrchestrator:
                 self.coverage.record_analysis_failed(agent.job_id, path, "ai",
                                                      f"agent {agent.role.key} failed")
         return stats
+
+    def specialist_evidence_brief(self, job_id: int, exclude_role: str | None = None,
+                                  limit: int = 24) -> str:
+        """Compact prior-finding pack for later specialists.
+
+        Sequential roles receive analyzer + earlier AI claims as evidence to
+        challenge or extend. This is not independent proof and is not a
+        substitute for reading source.
+        """
+        rows = self.db.query(
+            "SELECT origin_type, origin_tool, origin_agent, title, severity, "
+            "file_path, line_start, substr(evidence, 1, 180) AS ev "
+            "FROM findings WHERE job_id = ? ORDER BY id DESC LIMIT ?",
+            (job_id, limit * 3))
+        lines: list[str] = []
+        for r in rows or []:
+            if exclude_role and r["origin_agent"] == exclude_role:
+                continue
+            src = r["origin_agent"] or r["origin_tool"] or r["origin_type"]
+            loc = f"{r['file_path']}:{r['line_start'] or '?'}"
+            lines.append(
+                f"- [{r['severity']}] ({src}) {loc} {r['title'][:120]} | {r['ev'] or ''}")
+            if len(lines) >= limit:
+                break
+        if not lines:
+            return ""
+        return (
+            "Prior findings in this job (challenge or extend; do not treat "
+            "agreement as verification):\n" + "\n".join(lines)
+        )
 
     async def run_roles(self, role_keys: list[str], job_id: int, snapshot_id: int,
                         repo_id: int, target_paths: list[str], mode_description: str,
@@ -370,16 +424,26 @@ class AgentOrchestrator:
             paths = (per_role_paths or {}).get(role_key, target_paths)
             state = work_state.setdefault(
                 role_key, {"items": [], "completed": [], "failed": []})
+            role_kwargs = overlay_specialist_model(
+                self.manager, role_key,
+                {"provider_name": provider_name, "model": model},
+                task="review")
+            role_model = role_kwargs.get("model") or model
+            pcfg = provider_config(self.manager, provider_name)
+            routing = resolve_specialist_model(pcfg, role_key=role_key, task="review")
             if not state["items"]:
                 state["items"] = self.ctx.build_work_items(
-                    snapshot_id, paths, model_context=self._role_context(provider_name, model),
+                    snapshot_id, paths,
+                    model_context=self._role_context(provider_name, role_model),
                     context_reserve=self.cfg.context_token_reserve)
             agent = Agent(role_key, self.manager, self.db, self.events, job_id,
-                          provider_name=provider_name, model=model,
+                          provider_name=provider_name, model=role_model,
                           inference_snapshot_id=snapshot_id,
                           response_mode=(job_cfg or {}).get("response_mode"),
                           constrained_output=(job_cfg or {}).get(
                               "constrained_output"))
+            if routing.get("reason"):
+                agent.routing_reason = routing["reason"]
 
             def _cb(patch: dict) -> None:
                 # CR-018: durable progress — run_role emits single-arg patches;
@@ -395,9 +459,13 @@ class AgentOrchestrator:
                     checkpoint_cb(role_key, state)
 
             try:
+                pack = ""
+                if max_conc <= 1:
+                    pack = self.specialist_evidence_brief(job_id, exclude_role=role_key)
                 stats = await self.run_role(
                     agent, snapshot_id, repo_id, state["items"],
                     mode_description, task_prompt,
+                    extra_preamble=pack,
                     completed_ids=set(state["completed"]),
                     checkpoint_cb=_cb, cancel_token=cancel_token,
                     job_cfg=job_cfg)

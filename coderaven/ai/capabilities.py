@@ -101,7 +101,8 @@ class CapabilityRegistry:
             fields = [cfg.type, (cfg.base_url or "").rstrip("/"),
                       getattr(cfg, "context_length", None),
                       getattr(cfg, "proxy", None),
-                      getattr(cfg, "classification_model", None)]
+                      getattr(cfg, "classification_model", None),
+                      getattr(cfg, "specialist_models", None)]
         fp = hashlib.sha256(repr(fields).encode()).hexdigest()[:12]
         return (provider_name, model, fp)
 

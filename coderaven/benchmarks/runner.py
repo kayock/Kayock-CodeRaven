@@ -839,8 +839,8 @@ def _activation_summary(activation: dict) -> dict:
               "retrieval_sections", "investigations", "changed_files",
               "compact_responses", "batch_reports",
               "verification_operations"):
-        vs = [v.get(k) for v in vals]
-        out[k] = {"min": min(vs), "max": max(vs)}
+        vs = [v.get(k) for v in vals if v.get(k) is not None]
+        out[k] = {"min": min(vs) if vs else None, "max": max(vs) if vs else None}
     out["graph_channel_any"] = any(bool(v.get("graph_channel")) for v in vals)
     modes = {v.get("verification_mode") for v in vals}
     strategies = {v.get("merge_strategy") for v in vals}
@@ -908,9 +908,14 @@ async def _run_ai(ctx, corpus: Path, truth: dict, provider: str | None,
             "checkpoint_json": "{}", "created_at": time.time()})
         execution_job_ids[case_name] = job_id
         ctx.job_manager.enqueue(job_id)
+        # Outer poll is independent of the provider per-request timeout
+        # (config ``timeout``, 600s). A 600s waiter previously cancelled
+        # still-running authorized requests and recorded timed_out while
+        # the job continued. Wait for a terminal status up to 4h; do not
+        # treat cancelled/incomplete jobs as successful.
         timed_out = False
         row = None
-        for _ in range(600):
+        for _ in range(14400):
             await asyncio.sleep(1.0)
             row = ctx.db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
             if row["status"] in ("completed", "failed", "cancelled"):

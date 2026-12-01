@@ -24,6 +24,7 @@ from coderaven.core.security import (
     is_symlink_escape,
 )
 from coderaven.repo.languages import (
+    get_tree_sitter_parser,
     grammar_available,
     is_binary_path,
     language_for_content,
@@ -189,9 +190,7 @@ class Indexer:
     def _tree_sitter_symbols(rel_path: str, source: str, grammar: str) -> list[dict]:
         out: list[dict] = []
         try:
-            import tree_sitter_languages as tsl
-
-            parser = tsl.get_parser(grammar)
+            parser = get_tree_sitter_parser(grammar)
             tree = parser.parse(source.encode("utf-8", "replace"))
         except Exception:
             return out
@@ -236,6 +235,9 @@ class Indexer:
         fp = ResultCache.fingerprint("deps", rel_path, grammar, source)
         cached = self.cache.get("deps", fp)
         if cached is not None:
+            for d in cached:
+                if isinstance(d, dict):
+                    d.setdefault("file_path", rel_path)
             return cached
         deps: list[dict] = []
         if (grammar or "") == "python":
@@ -243,9 +245,11 @@ class Indexer:
         elif grammar in ("javascript", "typescript", "tsx", "typescriptreact"):
             deps = self._js_deps(rel_path, source)
         elif grammar == "go":
-            deps = self._go_deps(source)
+            deps = self._go_deps(rel_path, source)
         else:
             deps = self._generic_imports(rel_path, source)
+        for d in deps:
+            d.setdefault("file_path", rel_path)
         self.cache.put("deps", fp, deps)
         return deps
 
@@ -281,7 +285,7 @@ class Indexer:
         return deps
 
     @staticmethod
-    def _go_deps(source: str) -> list[dict]:
+    def _go_deps(rel_path: str, source: str) -> list[dict]:
         deps = []
         block = re.search(r"import\s*\((.*?)\)", source[:200_000], re.DOTALL)
         if block:
@@ -291,7 +295,8 @@ class Indexer:
                     continue
                 module = line.split()[-1].strip('"')
                 if module:
-                    deps.append({"module": module, "kind": "import",
+                    deps.append({"file_path": rel_path, "module": module,
+                                 "kind": "import",
                                  "relative": False, "external": True})
         return deps
 

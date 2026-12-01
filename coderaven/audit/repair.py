@@ -91,15 +91,28 @@ class RepairEngine:
                 "(agent-run records are job-scoped)")
         if not self.manager.providers:
             raise RuntimeError("no AI provider configured — patch proposal requires inference")
+        from coderaven.agents.profiles import (
+            declared_routing_models,
+            overlay_specialist_model,
+            provider_config,
+        )
+
+        agent_kwargs = overlay_specialist_model(
+            self.manager, "logic_reviewer",
+            {"provider_name": provider}, task="patch")
         agent = Agent("logic_reviewer", self.manager, self.db, self.events, job_id,
-                      provider_name=provider, max_output_tokens=3000,
-                      inference_snapshot_id=finding["snapshot_id"])
+                      max_output_tokens=3000,
+                      inference_snapshot_id=finding["snapshot_id"],
+                      **agent_kwargs)
         agent.start_run()
         run_closed = False
+        pcfg = provider_config(self.manager, provider)
+        extra_models = [m for m in declared_routing_models(pcfg) if m]
         with self.manager.inference_context(
                 job_key=f"job:{job_id}", provider=provider,
                 scope="repair", repo_snapshot_id=finding["snapshot_id"],
-                trusted_lan=getattr(self.manager.config.audit, "trusted_lan_endpoints", [])):
+                trusted_lan=getattr(self.manager.config.audit, "trusted_lan_endpoints", []),
+                allowed_models=extra_models or None):
             try:
                 source = self.snap.file_content(finding["snapshot_id"],
                                                 finding["file_path"])
