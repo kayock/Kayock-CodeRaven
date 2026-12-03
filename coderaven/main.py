@@ -63,7 +63,7 @@ def create_app() -> FastAPI:
     # 0.0.0.0 here is a Host-HEADER allowlist entry (for operators who
     # explicitly bind all interfaces per docs/SECURITY.md), not a bind —
     # the config default is 127.0.0.1 (ruff S104 is a bind heuristic)
-    _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "0.0.0.0",  # noqa: S104
+    _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "0.0.0.0",  # noqa: S104  # nosec B104 - Host-header allowlist entry, not a bind
                       "testserver", "test"}
 
     class _LocalOriginGuard(BaseHTTPMiddleware):

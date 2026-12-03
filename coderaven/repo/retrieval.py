@@ -68,6 +68,8 @@ class SourceRetriever:
         self.snapshot_id = snapshot_id
         self.snap = snapshot_service
         self.fts = fts5_available(db)
+        if isinstance(snapshot_id, bool) or not isinstance(snapshot_id, int) or snapshot_id < 0:
+            raise ValueError("snapshot id must be a non-negative integer")
         self._fts_table = f"source_fts_{snapshot_id}"
         if self.fts:
             self._ensure_fts_index()
@@ -86,7 +88,7 @@ class SourceRetriever:
                     "AND excluded = 0 AND binary = 0", (self.snapshot_id,))
                 for row in rows:
                     if body := self._body(row["path"], row["content_hash"]):
-                        self.db.execute(f"INSERT INTO {self._fts_table} (path, body) VALUES (?, ?)",
+                        self.db.execute(f"INSERT INTO {self._fts_table} (path, body) VALUES (?, ?)",  # nosec B608 - table name is source_fts_<int>; path and body are bound
                                         (row["path"], body))
         except Exception as exc:
             log.warning("FTS index unavailable, falling back to LIKE: %s", exc)

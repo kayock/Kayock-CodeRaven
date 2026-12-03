@@ -96,7 +96,11 @@ def delete_repository(repo_id: int, delete_files: bool = False):
         # is cleared for this repository's rows (schema evolution safe)
         tables = ctx.db.query(
             "SELECT name FROM sqlite_master WHERE type = 'table'")
-        names = [t["name"] for t in tables or []]
+        # Table names come from sqlite_master. Reject anything that is not
+        # a bare identifier before it is interpolated; values stay bound.
+        names = [t["name"] for t in tables or []
+                 if t["name"] and t["name"].replace("_", "a").isalnum()
+                 and not t["name"][0].isdigit()]
         job_ids = [r["id"] for r in ctx.db.query(
             "SELECT id FROM jobs WHERE repo_id = ?", (repo_id,))]
         snap_ids = [r["id"] for r in ctx.db.query(
@@ -126,7 +130,7 @@ def delete_repository(repo_id: int, delete_files: bool = False):
                     f"PRAGMA table_info({t})")}
                 if "finding_id" in cols and "job_id" not in cols:
                     cur = ctx.db.execute_rowcount(
-                        f"DELETE FROM {t} WHERE finding_id IN ({fmarks})",
+                        f"DELETE FROM {t} WHERE finding_id IN ({fmarks})",  # nosec B608 - t is a checked sqlite_master identifier; values are bound
                         finding_ids)
                     if cur:
                         counts[t] = counts.get(t, 0) + cur
@@ -141,13 +145,13 @@ def delete_repository(repo_id: int, delete_files: bool = False):
             if "job_id" in cols and job_ids:
                 marks = ",".join("?" for _ in job_ids)
                 cur = ctx.db.execute_rowcount(
-                    f"DELETE FROM {t} WHERE job_id IN ({marks})", job_ids)
+                    f"DELETE FROM {t} WHERE job_id IN ({marks})", job_ids)  # nosec B608 - t is a checked sqlite_master identifier; values are bound
                 counts[t] = counts.get(t, 0) + cur
                 continue
             if "snapshot_id" in cols and snap_ids:
                 marks = ",".join("?" for _ in snap_ids)
                 cur = ctx.db.execute_rowcount(
-                    f"DELETE FROM {t} WHERE snapshot_id IN ({marks})", snap_ids)
+                    f"DELETE FROM {t} WHERE snapshot_id IN ({marks})", snap_ids)  # nosec B608 - t is a checked sqlite_master identifier; values are bound
                 counts[t] = counts.get(t, 0) + cur
         files_removed = 0
         for sid in snap_ids:
@@ -163,7 +167,7 @@ def delete_repository(repo_id: int, delete_files: bool = False):
                 f"PRAGMA table_info({t})")}
             if "repo_id" in cols and "job_id" not in cols \
                     and "snapshot_id" not in cols:
-                ctx.db.execute(f"DELETE FROM {t} WHERE repo_id = ?", (repo_id,))
+                ctx.db.execute(f"DELETE FROM {t} WHERE repo_id = ?", (repo_id,))  # nosec B608 - t is a checked sqlite_master identifier; the repo id is bound
         ctx.db.execute("DELETE FROM repositories WHERE id = ?", (repo_id,))
         _delete_counts = counts
     if delete_files:
