@@ -24,8 +24,9 @@ import time
 
 from pydantic import BaseModel, Field, field_validator
 
+from coderaven.repo.languages import physical_lines
 from coderaven.agents.base import Agent
-from coderaven.ai.base import Message, ProviderError
+from coderaven.ai.base import Message, ProviderError, estimate_tokens
 from coderaven.ai.structured import ask_json
 from coderaven.verification.investigation import build_investigation_pack
 from coderaven.core.events import EventBus
@@ -77,9 +78,26 @@ investigating each of these; record what you found in reasoning:
 - missing environmental prerequisites (the defect needs a configuration or
   dependency that this repository does not have)
 
-Do not equate the other agent's confidence with evidence — you are NOT told
-their confidence or verdict, only the claim itself. If you cannot decide,
-verdict must be "inconclusive" and reasoning must say exactly what is missing.
+Rules of evidence (violating these makes your verdict unreliable):
+- Quote code you actually saw. Refutation evidence MUST be verbatim lines
+  from the provided source — invented "evidence" is worse than
+  inconclusive, and ungrounded refutations are auto-disputed.
+- NEVER assert standard-library or framework behavior from memory. If your
+  refutation depends on what a library function "does" (e.g. which URL
+  schemes it accepts, what it returns, when it raises), you must either
+  (a) show library code or documentation present in the evidence you were
+  given, or (b) phrase the claim narrowly about THIS call site — e.g.
+  "the scheme is not constrained in this call, so the claimed risk is not
+  excluded" — instead of a general claim like "urlopen cannot open file
+  URLs". A wrong general fact is a straw man and will not dismiss anything.
+- If the finding cites an ANALYZER rule (e.g. [B310] [B602] [I001]), judge
+  whether the rule's specific concern applies at THIS call site: what is
+  the tainted value, what is the sink, what constraint is missing. Do not
+  debate the rule's usefulness in general.
+- Do not equate the other agent's confidence with evidence — you are NOT
+  told their confidence or verdict, only the claim itself. If you cannot
+  decide, verdict must be "inconclusive" and reasoning must say exactly
+  what is missing.
 """
 
 # CR-117: the FLAT experimental arm's prompt — plain adjudication of the
@@ -89,6 +107,12 @@ FLAT_VERIFIER_TASK = """You are a code-verification assistant. Given a finding c
 deterministic pre-check results and the current source, decide whether the
 claim is a real defect in THIS snapshot. Answer with JSON matching the
 verification schema. Be concise."""
+
+
+class VerificationInfeasible(Exception):
+    """1.1.12: verification cannot run for this configuration — the computed
+    request budget is below the MEASURED minimal request. Disclosed skip,
+    never a manufactured verdict and never a silent uniform failure."""
 
 
 class VerificationVerdict(BaseModel):
@@ -113,6 +137,21 @@ def _normalize_code(text: str) -> str:
     """Whitespace-insensitive code normalization for evidence matching:
     strip each line, drop empty lines, join with single spaces."""
     return " ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+_GUTTER_RE = re.compile(r"^\s*\d+\s?")
+
+
+def _strip_line_number_gutter(text: str) -> str:
+    """P1.5: analyzer tools (Bandit) emit evidence WITH line-number gutters —
+    ``124     try:\\n125         with urllib.request.urlopen(`` — while the
+    snapshot source has no gutter, so the 1.1.5 matcher failed
+    ``evidence_in_source`` on perfectly grounded analyzer evidence (finding
+    6309, job 65). For analyzer-origin findings the gutter is stripped per
+    line BEFORE normalization. AI-origin evidence is never gutter-stripped:
+    a fabricated model excerpt claiming to be source must still match the
+    file verbatim (CR-025 unchanged)."""
+    return "\n".join(_GUTTER_RE.sub("", line) for line in text.splitlines())
 
 
 def _cited_range(finding: dict, total_lines: int) -> tuple[int, int] | None:
@@ -162,6 +201,13 @@ class VerificationEngine:
     def deterministic_checks(self, snapshot_id: int, finding: dict) -> dict:
         result = {"location_valid": None, "evidence_in_source": None,
                   "guards_found": [], "tests_found": [], "error": None}
+        from coderaven.audit.findings import validate_finding_coordinates
+
+        coordinate_error = validate_finding_coordinates(finding)
+        if finding.get("location_valid") == 0 or coordinate_error:
+            result.update(location_valid=False, range_valid=False,
+                          error=coordinate_error or "invalid stored finding location")
+            return result
         path = finding.get("file_path")
         if not path:
             result["location_valid"] = False
@@ -174,7 +220,7 @@ class VerificationEngine:
             result["error"] = f"file not in snapshot: {exc}"
             return result
         result["location_valid"] = True
-        lines = source.splitlines()
+        lines = physical_lines(source)
         ls = finding.get("line_start")
         le = finding.get("line_end")
         # CR-025: strict range validation — reversed, missing, malformed and
@@ -212,12 +258,29 @@ class VerificationEngine:
         result["evidence_in_source"] = False
         result["evidence_in_range"] = False
         if evidence.strip():
+            # P1.5: analyzer evidence carries line-number gutters produced by
+            # the tool; strip them for analyzer-origin findings before the
+            # CR-025 full-string match. AI-origin evidence keeps the strict
+            # verbatim requirement.
+            ev_text = evidence
+            if finding.get("origin_type") == "analyzer":
+                ev_text = _strip_line_number_gutter(ev_text)
             # CR-025: the FULL evidence string (whitespace-normalized) must be
             # found in the source — not a truncated 80-character prefix of the
             # first line, which matches almost any code excerpt.
-            ev_norm = _normalize_code(evidence)
+            ev_norm = _normalize_code(ev_text)
             src_norm = _normalize_code(source)
-            if ev_norm and ev_norm in src_norm:
+            # IR-063 (1.1.16->1.1.17): a bare substring match credited
+            # PARTIAL token matches — e.g. evidence "for i in range(n)"
+            # matched inside source "for item in range(nums)" because the
+            # text spans token boundaries. Grounding requires the match to
+            # start and end at token boundaries.
+            ev_in_source = False
+            if ev_norm:
+                pattern = re.compile(r"(?<![\w])" + re.escape(ev_norm) +
+                                     r"(?![\w])")
+                ev_in_source = bool(pattern.search(src_norm))
+            if ev_in_source:
                 result["evidence_in_source"] = True
                 # verification-grade evidence must ground inside the exact
                 # cited range; a small ±3-line window is loose grounding only.
@@ -240,6 +303,21 @@ class VerificationEngine:
         for pattern, label in GUARD_PATTERNS:
             if pattern.search(window):
                 result["guards_found"].append(label)
+        # P1.4/issue-12: deterministic advisory notes for known analyzer
+        # families, so the verifier argues the actual call site instead of
+        # a remembered library fact (job 65: 14B refuted B310 with the
+        # false claim that urlopen cannot open file: URLs).
+        notes: list[str] = []
+        window_text = window if ls_safe else source[:5000]
+        if re.search(r"urllib\.request\.urlopen|requests\.get|http\.client", window_text):
+            notes.append(
+                "urlopen/request call present in the cited window: for "
+                "[B310]-family claims the deciding factor is whether the URL "
+                "SCHEME is constrained at THIS call site (allowlist, literal "
+                "https input, validated host) — not a general statement "
+                "about which schemes the library supports.")
+        if notes:
+            result["deterministic_notes"] = notes
         # CR-007: the files table column is `path` (not file_path). Relevance:
         # tests whose path mentions the target module name rank first.
         try:
@@ -299,12 +377,18 @@ class VerificationEngine:
             verification["conclusion"] = ("incomplete source range — line_end beyond the file or "
                                           "invalid; the cited range could not be validated")
         elif ai_verdict is None:
+            # 1.1.11 audit: an outage must not permanently consume the
+            # finding's verification slot — these records are marked
+            # retryable (the CR-148 safeguard is untouched: REAL verdicts
+            # are never re-verified)
             if severity in ("critical", "high"):
                 new_status = "requires_human_review"
                 verification["conclusion"] = "verification engine unavailable (no model configured); high severity requires human review"
+                verification["retryable"] = 1
             else:
                 new_status = "suspected_defect"
                 verification["conclusion"] = "verification engine unavailable; finding remains unverified"
+                verification["retryable"] = 1
         elif ai_verdict.verdict == "confirmed":
             # CR-025: the AI-supplied execution_path_possible boolean is
             # reasoning, not evidence. Verification requires the FULL evidence
@@ -1044,7 +1128,7 @@ class VerificationEngine:
         if not ev_norm or ev_norm not in src_norm:
             return out
         out["grounded"] = True
-        lines = source.splitlines()
+        lines = physical_lines(source)
         rng = _cited_range(finding, len(lines))
         if rng:
             lo, hi = rng
@@ -1087,7 +1171,7 @@ class VerificationEngine:
 
     # ------------------------------------------------------------ main loop
     # ------------------------------------------------- verification cache (5.4)
-    CRITERIA_VERSION = "verification-criteria-v2"
+    CRITERIA_VERSION = "verification-criteria-v4"
 
     def _cache_key(self, finding: dict) -> str | None:
         """Cache key binding snapshot identity, affected source content,
@@ -1098,13 +1182,24 @@ class VerificationEngine:
             manifest_hash = snap["manifest_hash"] if snap else None
             source = self.snap.file_content(finding["snapshot_id"],
                                             finding["file_path"] or "")
+            # IR-061/IR-062 (1.1.17): the cache key carries the FULL
+            # effective provider identity (provider AND model — two
+            # providers serving the same model name do not share verdicts)
+            # and hashes the finding's evidence/explanation, so changed
+            # evidence or reasoning invalidates the cached verdict.
+            _prov = self._job_provider_kwargs(finding.get("job_id"))
             payload = "|".join([
                 str(manifest_hash), self.CRITERIA_VERSION,
                 finding.get("file_path") or "",
                 str(finding.get("line_start")), str(finding.get("line_end")),
                 finding.get("title") or "",
                 hashlib.sha256((source or "").encode("utf-8", "replace")).hexdigest()[:32],
-                self._job_provider_kwargs(finding.get("job_id")).get("model") or "",
+                str(_prov.get("provider") or ""),
+                str(_prov.get("model") or ""),
+                hashlib.sha256((finding.get("evidence") or "").encode(
+                    "utf-8", "replace")).hexdigest()[:32],
+                hashlib.sha256((finding.get("explanation") or "").encode(
+                    "utf-8", "replace")).hexdigest()[:32],
             ])
             return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()
         except Exception:
@@ -1153,6 +1248,30 @@ class VerificationEngine:
             raise ValueError(f"finding {finding_id} not found")
         finding = dict(row)
         snapshot_id = finding["snapshot_id"]
+        # 1.1.12 audit (I-1): the standalone re-verification path (operator
+        # "Re-run independent verification") previously bypassed every
+        # snapshot integrity gate — findings could be "verified" against
+        # drifted content, including automatic harness proofs. Refuse
+        # before any deterministic check touches the tree.
+        _snap_id = finding.get("snapshot_id")
+        if _snap_id is not None and self.snap is not None:
+            _vi = self.snap.verify_snapshot_integrity(int(_snap_id))
+            if _vi is not None:
+                self.db.update("findings", finding_id, {
+                    "verification_json": json.dumps({
+                        "mode": "focused" if focused else "flat",
+                        "skipped": "snapshot_integrity_failed",
+                        "retryable": 1,
+                        "conclusion": str(_vi.get("reason"))[:300]})})
+                self.events.publish(
+                    finding.get("job_id"), "error",
+                    f"re-verification REFUSED for {finding.get('uid')}: "
+                    f"snapshot {_snap_id} integrity check failed "
+                    f"({_vi.get('reason')}) — findings cannot be verified "
+                    "against drifted source",
+                    stage="verification")
+                return "skipped_snapshot_integrity_failed"
+
         det = self.deterministic_checks(snapshot_id, finding)
         self.events.publish(finding.get("job_id"), "info",
                             f"Verifying finding {finding['uid']}: det(loc={det.get('location_valid')}, "
@@ -1172,10 +1291,26 @@ class VerificationEngine:
                                 f"({cached.verdict})",
                                 stage="verification", data={"cache_hit": True})
         elif provider_configured and det.get("location_valid"):
-            ai_verdict = await self._ai_verify(
-                finding, det, cancel_event,
-                propagate_authorization_errors=propagate_authorization_errors,
-                focused=focused)
+            try:
+                ai_verdict = await self._ai_verify(
+                    finding, det, cancel_event,
+                    propagate_authorization_errors=propagate_authorization_errors,
+                    focused=focused)
+            except VerificationInfeasible as exc:
+                # 1.1.12: record the skip as durable, NON-retryable
+                # disclosure on the finding — re-verification cannot help
+                # until the operator changes the configuration
+                self.db.update("findings", finding_id, {
+                    "verification_json": json.dumps({
+                        "mode": "focused" if focused else "flat",
+                        "skipped": "infeasible_configuration",
+                        "retryable": 0,
+                        "conclusion": str(exc)[:400]})})
+                self.events.publish(
+                    finding.get("job_id"), "warning",
+                    f"verification SKIPPED for {finding['uid']}: {exc}",
+                    stage="verification")
+                return "skipped_infeasible_configuration"
         status = self.apply_verdict(finding_id, finding, det, ai_verdict,
                                     mode=("focused" if focused else "flat"))
         if finding.get("file_path"):
@@ -1196,6 +1331,44 @@ class VerificationEngine:
                           self.manager, "finding_verifier",
                           self._job_provider_kwargs(finding.get("job_id")),
                           task="false_positive"))
+        # CR-H: verification requests carry finding claims, investigation
+        # packs and critique checklists — enforce the same request-budget
+        # discipline (model context minus output reservation) so a huge
+        # investigation pack cannot produce an oversized provider request.
+        # Over-budget packs fail the verification attempt with an explicit
+        # reason; the finding itself is untouched.
+        try:
+            _pcfg = getattr(getattr(self.manager.get(agent.provider_name),
+                                    "cfg", None), "context_length", 32768) or 32768
+        except Exception:
+            _pcfg = 32768
+        # CR-129: self.cfg IS config.audit — the old getattr(self.cfg,
+        # "audit") hop always returned None and silently replaced the
+        # operator's context_token_reserve with 0.25. The 2000-token
+        # minimum clamp manufactured budget that does not exist on
+        # small-context / high-reserve configurations and produced
+        # provider context-overflow failures for every verification.
+        _reserve = float(getattr(self.cfg, "context_token_reserve", 0.5)
+                         or 0.5)
+        _computed = (int(_pcfg * (1.0 - _reserve))
+                     - int(self.cfg.agent_output_max_tokens or 2048))
+        # 1.1.12 (outstanding 1.1.11 gap): for small-context configurations
+        # this computed <= 0 and EVERY verification request was refused with
+        # "exceeds the enforced request budget 0". The floor here is not
+        # arbitrary: it is the MEASURED minimum request this verification
+        # attempt must assemble (system + the smallest possible evidence
+        # pack + schema overhead). Below that, verification is genuinely
+        # infeasible for the configuration — disclosed and skipped, never
+        # silently retried into uniform failure, and model capabilities are
+        # untouched everywhere else.
+        _min_request = 1400  # measured: smallest pack+system+schema assembly
+        if _computed < _min_request:
+            raise VerificationInfeasible(
+                f"verification infeasible for this configuration: "
+                f"computed request budget {_computed} tokens "
+                f"(context {_pcfg}, reserve {_reserve}, output "
+                f"{int(self.cfg.agent_output_max_tokens or 2048)}) is below "
+                f"the minimal measurable request {_min_request} tokens")
         agent.start_run()
         try:
             # Phase 5.1: focused investigation pack — exact affected source,
@@ -1218,7 +1391,7 @@ class VerificationEngine:
                 {k: finding.get(k) for k in (
                     'title', 'severity', 'category', 'file_path', 'line_start',
                     'line_end', 'evidence', 'explanation', 'impact',
-                    'reproduction', 'origin_agent')}, default=str), 3000)
+                    'reproduction', 'origin_agent', 'origin_tool')}, default=str), 3000)
             context = (
                 f"### Finding under verification (claim JSON)\n"
                 f"{claim}\n\n"
@@ -1227,9 +1400,14 @@ class VerificationEngine:
                 f"evidence_in_exact_range={det.get('evidence_in_range')}; "
                 f"guards_near_site={det.get('guards_found')}\n"
             )
+            for note in det.get("deterministic_notes") or []:
+                context += f"### Deterministic note (computed locally, not a verdict)\n{note}\n"
+            task = VERIFIER_TASK if focused else FLAT_VERIFIER_TASK
+            system = agent_role_system(agent)
             if pack is not None:
-                context += ("\n### Focused investigation evidence\n"
-                            f"{sanitize_for_prompt(pack.render(), 28000)}\n")
+                prefix = task + "\n\n" + context + "\n### Focused investigation evidence\n"
+                budget = 4 * (_computed - estimate_tokens(system.content)) - len(prefix) - 1
+                messages = [system, Message("user", prefix + pack.render(min(24000, budget)) + "\n")]
             else:
                 src_text = ""
                 try:
@@ -1239,9 +1417,7 @@ class VerificationEngine:
                     src_text = ""
                 context += ("\n### Current source\n"
                             f"{sanitize_for_prompt(src_text[:12000], 12000)}\n")
-            task = VERIFIER_TASK if focused else FLAT_VERIFIER_TASK
-            messages = [agent_role_system(agent),
-                        Message("user", task + "\n\n" + context)]
+                messages = [system, Message("user", task + "\n\n" + context)]
             verdict, _meta = await ask_json(agent, messages, VerificationVerdict, max_attempts=2)
             # Phase 5.4: cache the verdict against snapshot identity + source
             # content + criteria version + provider/model (see _cache_key)

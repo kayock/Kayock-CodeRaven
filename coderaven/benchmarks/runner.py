@@ -98,7 +98,7 @@ def _case_score(findings: list[dict], ground_truth: list[dict],
         return score_findings(findings, ground_truth, clean_case=clean_case)
     except ScoringSchemaError as exc:
         return {"invalid_scoring": True, "error": str(exc), "detected": 0,
-                "false_positives": 0, "duplicates": 0, "recall": None,
+                "false_positives": None, "duplicates": None, "recall": None,
                 "precision": None, "expected_defects": len(ground_truth),
                 "matched_gt_ids": [], "matched_gt_files": [],
                 "match_distances": [], "missed": []}
@@ -603,7 +603,8 @@ def stage_corpus_without_answers(corpus: Path, work_root: Path) -> Path:
     for f in staging.rglob("*"):
         if f.is_file():
             try:
-                head = f.read_bytes()[:4096]
+                with f.open("rb") as stream:
+                    head = stream.read(4096)
                 if b"ground_truth" in head:
                     raise RuntimeError(
                         f"ground-truth leak in staged corpus: {f}")
@@ -636,13 +637,15 @@ def _run_deterministic(ctx, corpus: Path, truth: dict,
     # resolution or unrelated historical records.
     execution_statuses: list = []
     totals = {"detected": 0, "expected": 0, "false_positives": 0, "duplicates": 0}
+    measured_false_positives = []
     for case_name, gts in truth.items():
         if case_name in per_case:
             # CR-099: durable resume — this case was already scored
             score = per_case[case_name].get("score") or {}
             totals["detected"] += score.get("detected") or 0
             totals["expected"] += score.get("expected_defects") or 0
-            totals["false_positives"] += score.get("false_positives") or 0
+            if score.get("false_positives") is not None:
+                measured_false_positives.append(score["false_positives"])
             totals["duplicates"] += score.get("duplicates") or 0
             continue
         work_copy = work_root / f"det-{case_name}"
@@ -686,19 +689,29 @@ def _run_deterministic(ctx, corpus: Path, truth: dict,
         _persist_case(ctx, run_id, "deterministic", case_name, per_case[case_name])
         totals["detected"] += score["detected"]
         totals["expected"] += score["expected_defects"]
-        totals["false_positives"] += score["false_positives"]
-        totals["duplicates"] += score.get("duplicates", 0)
+        if score.get("false_positives") is not None:
+            measured_false_positives.append(score["false_positives"])
+        totals["duplicates"] += score.get("duplicates") or 0
+    totals["false_positive_cases_measured"] = len(measured_false_positives)
+    totals["false_positive_cases_expected"] = len(truth)
+    totals["false_positives"] = (sum(measured_false_positives)
+                                 if truth and len(measured_false_positives) == len(truth) else None)
     totals["recall"] = totals["detected"] / totals["expected"] if totals["expected"] else None
     clean_cases = {c: r for c, r in per_case.items() if not truth.get(c)}
     clean_full_scans = [c for c, r in clean_cases.items() if r.get("scan_state") == "full"]
+    full_scan_counts = [clean_cases[case].get("score", {}).get("false_positives")
+                        for case in clean_full_scans]
+    full_scan_total = (sum(full_scan_counts)
+                       if full_scan_counts and all(value is not None for value in full_scan_counts)
+                       else None)
     return {"per_case": per_case, "aggregate": totals,
             "run_id": run_id, "resumed_cases": resumed,
             "execution_analyzer_statuses": execution_statuses,
             "clean_controls": {"cases": sorted(clean_cases),
                                "full_scans": sorted(clean_full_scans),
-                               "false_positives_on_full_scans": sum(
-                                   r["score"]["false_positives"] for c, r in clean_cases.items()
-                                   if r.get("scan_state") == "full"),
+                               "false_positives_on_full_scans": full_scan_total,
+                               "full_scans_with_false_positive_count": sum(
+                                   value is not None for value in full_scan_counts),
                                "note": ("false-positive totals on clean controls are only "
                                         "meaningful for full scans (CR-098): a partial "
                                         "scan cannot support a clean verdict")},
@@ -727,6 +740,7 @@ def _aggregate_ai(per_case: dict, truth: dict, counts: dict) -> dict:
               "verification_abstentions": 0, "verification_unresolved": 0,
               "verification_unresolvable": 0, "verifications": 0,
               "verification_decisions": 0}
+    measured_false_positives = []
     for case_name in sorted(truth.keys()):
         prev = per_case.get(case_name) or {}
         st = prev.get("status", "unknown")
@@ -734,7 +748,7 @@ def _aggregate_ai(per_case: dict, truth: dict, counts: dict) -> dict:
             totals["completed"] += 1
         elif st in totals:
             totals[st] += 1
-        score = prev.get("ai", prev.get("score") or {})
+        score = prev.get("ai", prev.get("score")) or {}
         combined = prev.get("combined") or {}
         det = prev.get("analyzer") or {}
         totals["tokens"] += prev.get("tokens") or 0
@@ -748,8 +762,9 @@ def _aggregate_ai(per_case: dict, truth: dict, counts: dict) -> dict:
         totals["combined_detected"] += combined_n
         totals["ai_incremental"] += combined.get("ai_incremental") or 0
         totals["expected"] += score.get("expected_defects") or 0
-        totals["false_positives"] += ((score.get("false_positives") or 0)
-                                      + (det.get("false_positives") or 0))
+        ai_fp, analyzer_fp = score.get("false_positives"), det.get("false_positives")
+        if ai_fp is not None and analyzer_fp is not None:
+            measured_false_positives.append(ai_fp + analyzer_fp)
         totals["duplicates"] += ((score.get("duplicates") or 0)
                                  + (det.get("duplicates") or 0))
         ver = prev.get("verification") or {}
@@ -763,6 +778,10 @@ def _aggregate_ai(per_case: dict, truth: dict, counts: dict) -> dict:
         totals["verification_decisions"] += ver.get("decisions_total") or 0
         totals["verifications"] += ((ver.get("decisions_total") or 0)
                                     + (ver.get("abstentions") or 0))
+    totals["false_positive_cases_measured"] = len(measured_false_positives)
+    totals["false_positive_cases_expected"] = len(truth)
+    totals["false_positives"] = (sum(measured_false_positives)
+                                 if truth and len(measured_false_positives) == len(truth) else None)
     return totals
 
 
@@ -987,18 +1006,22 @@ async def _run_ai(ctx, corpus: Path, truth: dict, provider: str | None,
                                  if totals["expected"] else None)
     ai_expected = totals["expected"]
     totals["ai_recall"] = totals["ai_detected"] / ai_expected if ai_expected else None
-    tot_claims = totals["detected"] + totals["false_positives"]
+    fp = totals["false_positives"]
+    tot_claims = totals["detected"] + fp if fp is not None else None
     totals["precision"] = totals["detected"] / tot_claims if tot_claims else None
     totals["note_precision"] = ("detected is the union of matched ground-truth "
                                "identities (CR-109); false_positives count "
                                "unmatched non-info claims per track")
-    totals["false_positive_rate"] = (totals["false_positives"] / tot_claims) if tot_claims else 0.0
-    totals["duplicate_finding_rate"] = (totals["duplicates"] / tot_claims) if tot_claims else 0.0
+    totals["false_positive_rate"] = (totals["false_positives"] / tot_claims) if tot_claims else None
+    totals["duplicate_finding_rate"] = (totals["duplicates"] / tot_claims) if tot_claims else None
     graded = (totals["verification_correct"] + totals["verification_incorrect"])
     totals["verification_accuracy"] = (totals["verification_correct"] / graded
                                        if graded else None)
-    totals["verification_conclusion_rate"] = (totals["verifications"] /
-                                              max(1, totals["expected"] + totals["false_positives"]))
+    totals["verification_conclusion_rate"] = (
+        totals["verifications"] / max(1, totals["expected"] + fp) if fp is not None else None)
+    precision, recall = totals["precision"], totals["recall"]
+    totals["f1"] = (2 * precision * recall / (precision + recall) if precision + recall else 0.0
+                    ) if precision is not None and recall is not None else None
     totals["completeness"] = (totals["completed"] / totals["intended"]
                               if totals["intended"] else None)
     partial = totals["incomplete"] > 0

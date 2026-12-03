@@ -101,7 +101,7 @@ class TestMetrics:
             false_positives=2))
         assert m["seeded_defect_recall"]["value"] == pytest.approx(0.4)
         assert m["strict_precision"]["value"] == pytest.approx(4 / 6)
-        assert m["f1"]["value"] == pytest.approx(2 * 4 / (2 * 4 + 2))
+        assert m["f1"]["value"] == pytest.approx(2 * 4 / (2 * 4 + 2 + 6))
 
     def test_undefined_stays_none_not_zero(self):
         m = compute_metrics(MetricInputs(ground_truth_count=0, matched_count=0))
@@ -115,7 +115,7 @@ class TestMetrics:
         assert m["false_alarms_per_clean_control"]["value"] is None
         m2 = compute_metrics(MetricInputs(clean_claims_full=3,
                                           clean_full_scan_cases=4))
-        assert m2["false_alarms_per_clean_control"]["value"] == 3
+        assert m2["false_alarms_per_clean_control"]["value"] == 0.75
 
     def test_verification_accuracy_uses_graded_decisions_only(self):
         m = compute_metrics(MetricInputs(verification={

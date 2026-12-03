@@ -76,9 +76,29 @@ def test_als_loop_does_not_cap_generation_at_1024():
     from coderaven.agents.base import Agent
 
     src = inspect.getsource(Agent._analyze_batch_als)
-    assert "await self.complete(transcript)" in src
+    # the standing ALS generation budget is the provider budget (4096), not
+    # a hidden 1024 cap (job 56: 7x1024 think-fill, zero tools)
     assert "max_tokens=1024" not in src
     assert "complete(transcript, max_tokens=1024)" not in src
+    # normal steps pass max_tokens=None — the provider's configured budget
+    assert "max_tokens=2048 if think_exhausted else None" in src
+    # P2.2: reasoning-channel exhaustion must be DETECTED and handled with
+    # an explicit JSON-only retry, never seven silent think fills
+    assert "think_exhausted" in src
+    assert "json_only_instruction" in src
+
+
+def test_als_json_only_retry_budget_is_bounded_not_silent():
+    """P2.2 regression: the post-exhaustion retry stays inside the provider
+    generation budget until exhaustion is DETECTED; the JSON-only retry is
+    bounded (2048) so a stuck model cannot burn another 4096-token think
+    fill at CPU pace."""
+    import inspect
+
+    from coderaven.agents.base import Agent
+
+    src = inspect.getsource(Agent._analyze_batch_als)
+    assert "consecutive_no_tool >= 2" in src
 
 
 def test_als_instruction_asks_for_post_think_json():

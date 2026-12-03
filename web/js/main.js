@@ -36,42 +36,82 @@ const NAV = [
 
 const App = {
   sseSource: null,
-  sseJob: null,
 
   attachSSE(jobId, logEl) {
-    if (this.sseSource) { this.sseSource.close(); this.sseSource = null; }
-    this.sseJob = jobId;
+    this.sseSource?.close();
+    let source;
+    let retries = 0;
+    let stopped = false;
     let lastId = parseInt(logEl.dataset.lastId || "0", 10);
-    const source = new EventSource(`/api/audits/${jobId}/events?last_event_id=${lastId}`);
-    this.sseSource = source;
-    source.addEventListener("audit", (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        lastId = Math.max(lastId, data.id || 0);
-        logEl.dataset.lastId = lastId;
-        const div = document.createElement("div");
-        div.className = "ev " + (data.level || "info");
-        div.innerHTML = `<span class="t">${new Date(data.ts * 1000).toLocaleTimeString()}</span>` +
-          (data.agent ? `<span class="agent">[${esc(data.agent)}]</span>` : "") +
-          esc(data.message);
-        logEl.appendChild(div);
-        logEl.scrollTop = logEl.scrollHeight;
-        if (data.data && data.data.kind === "finding") this.refreshBadge();
-        const card = document.getElementById(`job-card-${jobId}`);
-        if (card && data.data && data.data.progress !== undefined) { /* progress via job poll */ }
-        if (["done", "failed", "cancelled", "paused"].includes(data.stage)) {
-          setTimeout(() => { source.close(); if (location.hash === "#/active") Views.active(document.getElementById("content")); }, 800);
-        }
-      } catch (e) { /* malformed event — skip */ }
-    });
-    source.onerror = () => { source.close(); };
+    const close = () => {
+      stopped = true;
+      source?.close();
+    };
+    const stream = { close };
+    this.sseSource = stream;
+    const connect = () => {
+      if (stopped || !logEl.isConnected) return;
+      source = new EventSource(`/api/audits/${jobId}/events?last_event_id=${lastId}`);
+      source.addEventListener("audit", (ev) => {
+        retries = 0;
+        try {
+          const data = JSON.parse(ev.data);
+          lastId = Math.max(lastId, data.id || 0);
+          logEl.dataset.lastId = lastId;
+          const div = document.createElement("div");
+          div.className = "ev " + (data.level || "info");
+          div.innerHTML = `<span class="t">${new Date(data.ts * 1000).toLocaleTimeString()}</span>` +
+            (data.agent ? `<span class="agent">[${esc(data.agent)}]</span>` : "") +
+            esc(data.message);
+          logEl.appendChild(div);
+          logEl.scrollTop = logEl.scrollHeight;
+          if (data.data && data.data.kind === "finding") this.refreshBadge();
+          // progress/stage cards are refreshed by the 4s active-poll (P0.2);
+          // stage transitions arrive here for the event log
+          if (["done", "failed", "cancelled", "paused"].includes(data.stage)) {
+            close();
+            setTimeout(() => {
+              if (this.sseSource === stream && logEl.isConnected && location.hash === "#/active") {
+                Views.active(document.getElementById("content"));
+              }
+            }, 800);
+          }
+        } catch (e) { /* malformed event — skip */ }
+      });
+      source.addEventListener("stream-close", close);
+      source.onerror = () => {
+        source.close();
+        if (stopped || !logEl.isConnected || retries >= 6) return;
+        const delay = Math.min(15000, 1000 * 2 ** retries++);
+        setTimeout(connect, delay);
+      };
+    };
+    connect();
   },
 
   refreshBadge() { /* hook for header badge updates */ },
 };
 
+let pendingRoute = null;
+let rendering = false;
+
 async function render() {
-  const hash = (location.hash || "#/overview").slice(2);
+  pendingRoute = location.hash || "#/overview";
+  if (rendering) return;
+  rendering = true;
+  try {
+    while (pendingRoute !== null) {
+      const route = pendingRoute;
+      pendingRoute = null;
+      await renderRoute(route);
+    }
+  } finally {
+    rendering = false;
+  }
+}
+
+async function renderRoute(route) {
+  const hash = route.slice(2);
   const parts = hash.split("/");
   const viewId = parts[0] || "overview";
   const camelId = viewId.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -85,6 +125,7 @@ async function render() {
       <p style="color:var(--err)">${esc(e.message)}</p>
       <p style="color:var(--text-dim);font-size:.84rem">Is the CodeRaven backend running on this port?</p></div>`;
   }
+  if (pendingRoute !== null) return;
   document.querySelectorAll("nav a").forEach(a => {
     a.classList.toggle("active", a.getAttribute("href") === `#/${viewId}` ||
       (viewId === "audit" && a.getAttribute("href") === "#/history"));

@@ -218,6 +218,12 @@ class TestJobs:
         from coderaven.core.jobs import JobManager
 
         async def scenario():
+            # CR-189 (order hygiene): finalize non-terminal residue from
+            # earlier tests — under shuffled order a zombie 'running' row
+            # occupies the single slot and starves this lifecycle probe.
+            ctx.db.execute("UPDATE jobs SET status='failed', "
+                           "error='test isolation: finalized residue' "
+                           "WHERE status IN ('running', 'queued', 'cancelling')")
             mgr = JobManager(ctx.db, ctx.events, ctx.engine_factory, max_concurrent=1)
             await mgr.start()
             job_id = ctx.db.insert("jobs", {

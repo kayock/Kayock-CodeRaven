@@ -9,7 +9,13 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from coderaven import APP_NAME, __version__
-from coderaven.api.context import get_context
+from coderaven.api.context import (
+    AUDIT_SETTING_TYPES,
+    RESTART_AUDIT_SETTINGS,
+    SETTINGS_LOCK,
+    get_context,
+    read_audit_settings,
+)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -76,13 +82,16 @@ class SettingsUpdate(BaseModel):
 def get_settings():
     ctx = get_context()
     cfg = ctx.config
+    with SETTINGS_LOCK:
+        audit = read_audit_settings(cfg, ctx.db)
     return {
         "server": {"host": cfg.server.host, "port": cfg.server.port,
                    "note": "localhost binding is the safe default; see docs/SECURITY.md before exposing"},
-        "audit": {"max_concurrent_agents": cfg.audit.max_concurrent_agents,
-                  "max_concurrent_jobs": cfg.audit.max_concurrent_jobs,
-                  "enable_verification": cfg.audit.enable_verification,
-                  "verify_min_severity": cfg.audit.verify_min_severity},
+        "audit": audit,
+        "effective_audit_concurrency": {
+            name: getattr(cfg.audit, name) for name in sorted(RESTART_AUDIT_SETTINGS)},
+        "restart_required": [
+            name for name in sorted(RESTART_AUDIT_SETTINGS) if audit[name] != getattr(cfg.audit, name)],
         "testing": {"sandbox": cfg.testing.sandbox, "allow_network": cfg.testing.allow_network},
         "providers": [{"name": p.name, "type": p.type, "base_url": p.base_url,
                        "default_model": p.default_model, "context_length": p.context_length,
@@ -96,29 +105,25 @@ def put_settings(update: SettingsUpdate):
     """Runtime-adjustable subset; persisted to the settings table and applied live
     where safe. Full config lives in coderaven.yaml (no credentials in DB)."""
     ctx = get_context()
-    changed = []
-    if update.max_concurrent_agents is not None and update.max_concurrent_agents >= 1:
-        ctx.config.audit.max_concurrent_agents = update.max_concurrent_agents
-        ctx.db.insert("settings", {"key": "audit.max_concurrent_agents",
-                                   "value": str(update.max_concurrent_agents)})
-        changed.append("audit.max_concurrent_agents")
-    if update.max_concurrent_jobs is not None and update.max_concurrent_jobs >= 1:
-        ctx.config.audit.max_concurrent_jobs = update.max_concurrent_jobs
-        ctx.db.insert("settings", {"key": "audit.max_concurrent_jobs",
-                                   "value": str(update.max_concurrent_jobs)})
-        changed.append("audit.max_concurrent_jobs")
-    if update.enable_verification is not None:
-        ctx.config.audit.enable_verification = update.enable_verification
-        ctx.db.insert("settings", {"key": "audit.enable_verification",
-                                   "value": str(update.enable_verification)})
-        changed.append("audit.enable_verification")
-    if update.verify_min_severity:
-        ctx.config.audit.verify_min_severity = update.verify_min_severity
-        ctx.db.insert("settings", {"key": "audit.verify_min_severity", "value": update.verify_min_severity})
-        changed.append("audit.verify_min_severity")
-    if not changed:
+    changes = {}
+    for name, kind in AUDIT_SETTING_TYPES.items():
+        value = getattr(update, name)
+        if value is None or (kind is int and value < 1) or (kind is str and not value):
+            continue
+        changes[name] = value
+    if not changes:
         raise HTTPException(400, "no recognized settings supplied (host/port require an app restart)")
-    return {"updated": changed}
+    with SETTINGS_LOCK:
+        ctx.db.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [(f"audit.{name}", str(value)) for name, value in changes.items()],
+        )
+        for name, value in changes.items():
+            if name not in RESTART_AUDIT_SETTINGS:
+                setattr(ctx.config.audit, name, value)
+    return {"updated": [f"audit.{name}" for name in changes],
+            "restart_required": [name for name in changes if name in RESTART_AUDIT_SETTINGS]}
 
 
 @router.get("/audit-modes")

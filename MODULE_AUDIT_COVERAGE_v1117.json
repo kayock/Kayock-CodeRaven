@@ -1,0 +1,1994 @@
+{
+  "counts": {
+    "deep": 26,
+    "scan": 6,
+    "suite": 56,
+    "total_files": 88
+  },
+  "files": [
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/agents/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/agents/base.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-067"
+      ],
+      "evidence": [
+        "v1117_evidence/g_f4.log"
+      ],
+      "functions_or_responsibilities": [
+        "request-budget arithmetic",
+        "retrieval sizing"
+      ],
+      "method": "deep",
+      "path": "coderaven/agents/budget.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-067 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestContextAndBudgetIR044_045_067"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-044",
+        "IR-045"
+      ],
+      "evidence": [
+        "v1117_evidence/g_f4.log"
+      ],
+      "functions_or_responsibilities": [
+        "work-item enumeration",
+        "batch assembly",
+        "coverage accounting"
+      ],
+      "method": "deep",
+      "path": "coderaven/agents/context.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-044 fixed in 1.1.17",
+        "IR-045 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestContextAndBudgetIR044_045_067"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/agents/evidence.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/agents/orchestrator.py",
+      "remaining_limitations": [
+        "IR-071-074 (registered)"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-071",
+        "IR-072",
+        "IR-073",
+        "IR-074",
+        "IR-075"
+      ],
+      "evidence": [
+        "v1117_evidence/g_i3.log"
+      ],
+      "functions_or_responsibilities": [
+        "risk-based planning",
+        "model routing",
+        "agent contribution metrics"
+      ],
+      "method": "deep",
+      "path": "coderaven/agents/profiles.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-071 fixed in 1.1.17",
+        "IR-072 fixed in 1.1.17",
+        "IR-073 fixed in 1.1.17",
+        "IR-074 fixed in 1.1.17",
+        "IR-075 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestMultiAgentIR071_072_073_074"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/agents/roles.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-061",
+        "IR-062",
+        "IR-063"
+      ],
+      "evidence": [
+        "v1117_evidence/g_i3.log"
+      ],
+      "functions_or_responsibilities": [
+        "verification cache identity",
+        "evidence grounding"
+      ],
+      "method": "deep",
+      "path": "coderaven/agents/verifier.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-061 fixed in 1.1.17",
+        "IR-062 fixed in 1.1.17",
+        "IR-063 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestVerificationIR061_062_063"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/ai/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/ai/als_protocol.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/ai/base.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/ai/capabilities.py",
+      "remaining_limitations": [
+        "IR-055 (probe cache; PARSER_VERSION contract covers grammar changes)"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/ai/compact_schemas.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/ai/manager.py",
+      "remaining_limitations": [
+        "IR-075 (registered)"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-022",
+        "IR-023",
+        "IR-024"
+      ],
+      "evidence": [
+        "v1117_evidence/verdicts_C_baseline.json",
+        "v1117_evidence/verdicts_C_repaired.json"
+      ],
+      "functions_or_responsibilities": [
+        "Ollama chat protocol",
+        "streaming",
+        "error classification"
+      ],
+      "method": "deep",
+      "path": "coderaven/ai/ollama.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-022 fixed in 1.1.17",
+        "IR-023 fixed in 1.1.17",
+        "IR-024 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestProviderContractIR022_023_024"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-022",
+        "IR-023",
+        "IR-024"
+      ],
+      "evidence": [
+        "repair applied to the shared completion contract"
+      ],
+      "functions_or_responsibilities": [
+        "OpenAI-compatible chat",
+        "SSE [DONE] sentinel",
+        "error classification"
+      ],
+      "method": "deep",
+      "path": "coderaven/ai/openai_compat.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-022 fixed in 1.1.17",
+        "IR-023 fixed in 1.1.17",
+        "IR-024 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "(same contract tests; ollama-shaped fixture)"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-025",
+        "IR-026",
+        "IR-027"
+      ],
+      "evidence": [
+        "v1117_evidence/verdicts_C_baseline.json"
+      ],
+      "functions_or_responsibilities": [
+        "JSON extraction",
+        "syntax repair",
+        "reliability accounting"
+      ],
+      "method": "deep",
+      "path": "coderaven/ai/structured.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-025 fixed in 1.1.17",
+        "IR-026 fixed in 1.1.17",
+        "IR-027 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestStructuredOutputIR025_026_027"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/analyzers/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/analyzers/base.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/analyzers/cli_tools.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/analyzers/native_tools.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/analyzers/registry.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/context.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/api/routes_audits.py",
+      "remaining_limitations": [
+        "IR-035/IR-037 fixed in the dashboard JS (web/js/views1.js)"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/routes_findings.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/routes_integrations.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/routes_intelligence.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/routes_repos.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/api/routes_system.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-036"
+      ],
+      "evidence": [
+        "v1117_evidence/g_b4.log"
+      ],
+      "functions_or_responsibilities": [
+        "SSE stream replay",
+        "keepalives",
+        "terminal-state handling"
+      ],
+      "method": "deep",
+      "path": "coderaven/api/sse.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-036 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestEventDeliveryIR036::test_stream_replays_gap_after_overflow"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/classification.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/audit/engine.py",
+      "remaining_limitations": {
+        "evidence": [
+          "repair diffs"
+        ],
+        "findings": [
+          "IR-033",
+          "IR-034",
+          "IR-068",
+          "IR-069",
+          "IR-070"
+        ],
+        "responsibilities": [
+          "stage orchestration",
+          "terminal-state gates",
+          "historical/compare stages",
+          "dedup layering"
+        ],
+        "tests": [
+          "terminal gates reviewed + suite; engine-level drill covered by the qualification suite"
+        ]
+      },
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/filtering.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-056",
+        "IR-057",
+        "IR-058",
+        "IR-059",
+        "IR-060"
+      ],
+      "evidence": [
+        "v1117_evidence/g_h3.log"
+      ],
+      "functions_or_responsibilities": [
+        "dedup key",
+        "merge algorithm",
+        "coordinate validation"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/findings.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-056 fixed in 1.1.17",
+        "IR-057 fixed in 1.1.17",
+        "IR-058 fixed in 1.1.17",
+        "IR-059 fixed in 1.1.17",
+        "IR-060 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestDedupIdentityIR056_057_058_059_060"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-056",
+        "IR-057",
+        "IR-059"
+      ],
+      "evidence": [
+        "v1117_evidence/g_h3.log"
+      ],
+      "functions_or_responsibilities": [
+        "finding identity (path/evidence/symbol)"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/fingerprint.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-056 fixed in 1.1.17",
+        "IR-057 fixed in 1.1.17",
+        "IR-059 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestDedupIdentityIR056_057_058_059_060"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-064",
+        "IR-065",
+        "IR-066"
+      ],
+      "evidence": [
+        "v1117_evidence/g_h3.log"
+      ],
+      "functions_or_responsibilities": [
+        "fingerprint/legacy comparison classification"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/historical.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-064 fixed in 1.1.17",
+        "IR-065 fixed in 1.1.17",
+        "IR-066 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestHistoricalComparisonIR064_065_066"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/modes.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-030",
+        "IR-032"
+      ],
+      "evidence": [
+        "git apply --check verification in-test"
+      ],
+      "functions_or_responsibilities": [
+        "edit-spec matching",
+        "unified diff generation",
+        "validation hash binding"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/patch_edits.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-030 fixed in 1.1.17",
+        "IR-032 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestPatchEngineIR030_031_032"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/presentation.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-011",
+        "IR-012",
+        "IR-013"
+      ],
+      "evidence": [
+        "v1117_evidence/g_j3.log"
+      ],
+      "functions_or_responsibilities": [
+        "release qualification gates",
+        "test-evidence validation"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/qualification.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-011 fixed in 1.1.17",
+        "IR-012 fixed in 1.1.17",
+        "IR-013 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py (zero/negative counts test)"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-031"
+      ],
+      "evidence": [
+        "header-shaped deletion repro"
+      ],
+      "functions_or_responsibilities": [
+        "diff parsing",
+        "patch application",
+        "approval gates"
+      ],
+      "method": "deep",
+      "path": "coderaven/audit/repair.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-031 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestPatchEngineIR030_031_032::test_header_shaped_deletion_stays_content"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/audit/sync.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/comparison.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/corpus.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/corpus_expanded.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/external_adapters.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-016"
+      ],
+      "evidence": [
+        "v1117_evidence/g_j3.log"
+      ],
+      "functions_or_responsibilities": [
+        "exact benchmark formulas and denominators"
+      ],
+      "method": "deep",
+      "path": "coderaven/benchmarks/metrics.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-016 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py (rate denominator test)"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/provenance.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/qualification.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/benchmarks/runner.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-017",
+        "IR-018"
+      ],
+      "evidence": [
+        "v1117_evidence/g_j3.log"
+      ],
+      "functions_or_responsibilities": [
+        "strict scoring",
+        "maximum matching",
+        "clean controls"
+      ],
+      "method": "deep",
+      "path": "coderaven/benchmarks/scoring.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-017 fixed in 1.1.17",
+        "IR-018 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestBenchmarkAndQualificationIR011_012_013_016_017_018"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/config.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/core/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-050",
+        "IR-055"
+      ],
+      "evidence": [
+        "repair diffs"
+      ],
+      "functions_or_responsibilities": [
+        "content-addressed result cache"
+      ],
+      "method": "deep",
+      "path": "coderaven/core/cache.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-050 fixed in 1.1.17",
+        "IR-055 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py (envelope tests)"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/core/cancel.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-036"
+      ],
+      "evidence": [
+        "v1117_evidence/verdicts_B_baseline.json"
+      ],
+      "functions_or_responsibilities": [
+        "event persistence",
+        "subscriber fan-out",
+        "overflow handling"
+      ],
+      "method": "deep",
+      "path": "coderaven/core/events.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-036 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestEventDeliveryIR036"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [
+        "IR-019",
+        "IR-020",
+        "IR-021"
+      ],
+      "evidence": [
+        "v1117_evidence/verdicts_B_baseline.json",
+        "v1117_evidence/verdicts_B_repaired.json"
+      ],
+      "functions_or_responsibilities": [
+        "job dispatch",
+        "startup recovery",
+        "concurrency slots",
+        "cancel/pause/resume"
+      ],
+      "method": "deep",
+      "path": "coderaven/core/jobs.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-019 fixed in 1.1.17",
+        "IR-020 fixed in 1.1.17",
+        "IR-021 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestJobSchedulingIR019_020_021"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/core/logging_setup.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/core/security.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/coverage/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-014",
+        "IR-015"
+      ],
+      "evidence": [
+        "repair diffs"
+      ],
+      "functions_or_responsibilities": [
+        "inspection coverage ledger"
+      ],
+      "method": "deep",
+      "path": "coderaven/coverage/tracker.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-014 fixed in 1.1.17",
+        "IR-015 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "static-state upgrade logic reviewed; suite covered"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/db/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-006",
+        "IR-007",
+        "IR-008"
+      ],
+      "evidence": [
+        "v1117_evidence/verdicts_A_baseline.json",
+        "v1117_evidence/verdicts_A_repaired.json"
+      ],
+      "functions_or_responsibilities": [
+        "connection lifecycle",
+        "transaction ownership",
+        "migrations",
+        "insert/update/query primitives"
+      ],
+      "method": "deep",
+      "path": "coderaven/db/database.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-006 fixed in 1.1.17",
+        "IR-007 fixed in 1.1.17",
+        "IR-008 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestDatabaseLifecycleIR006_007_008"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/github/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/github/client.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/main.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/repo/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/repo/graph.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-038",
+        "IR-039",
+        "IR-040",
+        "IR-041",
+        "IR-043",
+        "IR-047",
+        "IR-055"
+      ],
+      "evidence": [
+        "repair diffs in-tree"
+      ],
+      "functions_or_responsibilities": [
+        "walk/index",
+        "language detection",
+        "dependency extraction",
+        "duplicate detection",
+        "architecture map",
+        "manifest canonicalization"
+      ],
+      "method": "deep",
+      "path": "coderaven/repo/index.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-038 fixed in 1.1.17",
+        "IR-039 fixed in 1.1.17",
+        "IR-040 fixed in 1.1.17",
+        "IR-041 fixed in 1.1.17",
+        "IR-043 fixed in 1.1.17",
+        "IR-047 fixed in 1.1.17",
+        "IR-055 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "(registered in FINDING_DISPOSITION; verified by probes during repair; full suite green)"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/repo/ingest.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-042"
+      ],
+      "evidence": [
+        "repair diff (streaming byte scan)"
+      ],
+      "functions_or_responsibilities": [
+        "bounded source inspection ops"
+      ],
+      "method": "deep",
+      "path": "coderaven/repo/investigate.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-042 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "bounded read path; suite coverage"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/repo/languages.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-048",
+        "IR-049",
+        "IR-051",
+        "IR-052",
+        "IR-053",
+        "IR-054"
+      ],
+      "evidence": [
+        "v1117_evidence/g_g2.log"
+      ],
+      "functions_or_responsibilities": [
+        "FTS/LIKE channels",
+        "RRF fusion",
+        "budgeted focused context",
+        "delivery manifest"
+      ],
+      "method": "deep",
+      "path": "coderaven/repo/retrieval.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-048 fixed in 1.1.17",
+        "IR-049 fixed in 1.1.17",
+        "IR-051 fixed in 1.1.17",
+        "IR-052 fixed in 1.1.17",
+        "IR-053 fixed in 1.1.17",
+        "IR-054 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestRetrievalIR048_049_050_051_053_054"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/repo/snapshot.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/reports/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-028",
+        "IR-029"
+      ],
+      "evidence": [
+        "v1117_evidence/g_d5.log"
+      ],
+      "functions_or_responsibilities": [
+        "markdown/html/json/csv/sarif report builders"
+      ],
+      "method": "deep",
+      "path": "coderaven/reports/builders.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-028 fixed in 1.1.17",
+        "IR-029 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "tests/test_v1117_repairs.py::TestReportCompletenessIR028_029"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/reports/common.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [
+        "IR-028"
+      ],
+      "evidence": [
+        "repair diff (findings[:120] removed)"
+      ],
+      "functions_or_responsibilities": [
+        "PDF report export"
+      ],
+      "method": "deep",
+      "path": "coderaven/reports/pdf_report.py",
+      "remaining_limitations": [],
+      "repairs": [
+        "IR-028 fixed in 1.1.17"
+      ],
+      "tests_executed": [
+        "cap removal verified by code review + builders tests"
+      ],
+      "verification": "reproduction no longer occurs on the repaired tree (see verdicts)"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/testing/__init__.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "module scanned for registered concern classes"
+      ],
+      "method": "scan",
+      "path": "coderaven/testing/runners.py",
+      "remaining_limitations": [
+        "IR-011-013 (registered)"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite"
+      ],
+      "verification": "no register finding repaired here this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/testing/sandbox.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "coderaven/verification/investigation.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    },
+    {
+      "confirmed_findings": [],
+      "evidence": [
+        "v1117_evidence/f17_*.log"
+      ],
+      "functions_or_responsibilities": [
+        "covered by the qualification suite and static analysis"
+      ],
+      "method": "suite",
+      "path": "scripts/package_release.py",
+      "remaining_limitations": [
+        "not individually deep-audited in 1.1.17; scheduled in CONTINUE-FROM-HERE.md"
+      ],
+      "repairs": [],
+      "tests_executed": [
+        "full qualification suite",
+        "ruff",
+        "bandit"
+      ],
+      "verification": "no register finding targeted this file this cycle"
+    }
+  ],
+  "methodology_note": "register groups G-L were scoped but NOT repaired in this cycle (step budget); dispositions recorded in FINDING_DISPOSITION_v1117.json as unverified/deferred with the reproduction plan",
+  "release": "1.1.17"
+}

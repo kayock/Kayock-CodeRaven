@@ -12,6 +12,7 @@ large_repo.
 from __future__ import annotations
 
 import json
+from threading import RLock
 from pathlib import Path
 
 CORPUS_DIR = Path(__file__).resolve().parent.parent.parent / "benchmarks" / "corpus"
@@ -366,6 +367,7 @@ CASES = {
 }
 
 CORPUS_VERSION = "1.1.1-seeded-v3"
+_CORPUS_LOCK = RLock()
 
 
 def corpus_hash(corpus_dir: Path) -> str:
@@ -375,27 +377,88 @@ def corpus_hash(corpus_dir: Path) -> str:
 
     h = hashlib.sha256()
     for p in sorted(corpus_dir.rglob("*")):
-        if p.is_file():
+        if p.is_file() and p.name != ".corpus-identity.json":
             h.update(p.relative_to(corpus_dir).as_posix().encode())
             h.update(b"\x00")
             h.update(hashlib.sha256(p.read_bytes()).digest())
     return h.hexdigest()
 
 
-def generate_corpus(force: bool = False) -> Path:
-    """Materialize the corpus under benchmarks/corpus/. Idempotent unless force.
-    CR-110: generated code files are comment-sanitized and the result is
-    validated for answer leakage (fail-closed)."""
-    if CORPUS_DIR.exists() and any(CORPUS_DIR.iterdir()) and not force:
-        from coderaven.benchmarks.corpus_expanded import validate_no_answer_leakage
+def _complete_corpus(root: Path, version: str, expected: dict) -> bool:
+    """Check the generated corpus identity and its committed byte manifest."""
+    try:
+        marker = json.loads((root / ".corpus-identity.json").read_text(encoding="utf-8"))
+        if marker["version"] != version or set(marker["cases"]) != set(expected):
+            return False
+        for name, seed_files in expected.items():
+            manifest = json.loads((root / name / "manifest.json").read_text(encoding="utf-8"))
+            if manifest["corpus_version"] != version or not all(
+                    (root / name / file).is_file() for file in seed_files):
+                return False
+        return marker["hash"] == corpus_hash(root)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
-        leaks = validate_no_answer_leakage(CORPUS_DIR)
-        if leaks:
-            raise ValueError("corpus leakage detected (CR-110):\n" + "\n".join(leaks[:10]))
-        return CORPUS_DIR
-    CORPUS_DIR.mkdir(parents=True, exist_ok=True)
+
+def generate_corpus(force: bool = False) -> Path:
+    """Reuse only a complete, current corpus and repair interrupted builds."""
+    expected = {name: set(spec.get("files") or DEFECT_FILESET)
+                for name, spec in CASES.items()}
+    expected["large_repo"] = {"requirements.txt", *(f"mod_{i:03d}.py" for i in range(120))}
+    return _publish_corpus(CORPUS_DIR, CORPUS_VERSION, expected, _populate_corpus, force=force)
+
+
+def _publish_corpus(destination, version, expected, populate, *, force):
+    from shutil import rmtree
+    from tempfile import TemporaryDirectory
+
+    from coderaven.benchmarks.corpus_expanded import validate_no_answer_leakage
+
+    from coderaven.core.file_lock import file_lease
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    backup = destination.with_name(f".{destination.name}.previous")
+    lock_path = destination.with_name(f".{destination.name}.lock")
+    with _CORPUS_LOCK, file_lease(lock_path):
+        if backup.exists():
+            if destination.exists():
+                rmtree(backup)
+            else:
+                backup.rename(destination)
+        prefix = f".{destination.name}.build-"
+        for abandoned in destination.parent.glob(prefix + "*"):
+            if abandoned.is_dir() and not abandoned.is_symlink():
+                rmtree(abandoned)
+        if not force and _complete_corpus(destination, version, expected):
+            return destination
+        with TemporaryDirectory(prefix=prefix, dir=destination.parent) as directory:
+            root = Path(directory) / "corpus"
+            root.mkdir()
+            populate(root)
+            leaks = validate_no_answer_leakage(root)
+            if leaks:
+                raise ValueError("corpus leakage detected (CR-110):\n" + "\n".join(leaks[:10]))
+            (root / ".corpus-identity.json").write_text(json.dumps(
+                {"version": version, "cases": sorted(expected), "hash": corpus_hash(root)}),
+                encoding="utf-8")
+            if not _complete_corpus(root, version, expected):
+                raise ValueError("generated corpus is incomplete")
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                root.rename(destination)
+            except BaseException:
+                if backup.exists():
+                    backup.rename(destination)
+                raise
+            if backup.exists():
+                rmtree(backup)
+        return destination
+
+
+def _populate_corpus(root: Path) -> None:
     for name, spec in CASES.items():
-        case_dir = CORPUS_DIR / name
+        case_dir = root / name
         case_dir.mkdir(parents=True, exist_ok=True)
         if name == "large_repo":
             _write_large_repo(case_dir)
@@ -413,12 +476,6 @@ def generate_corpus(force: bool = False) -> Path:
             manifest.pop("files")
         manifest["corpus_version"] = CORPUS_VERSION
         (case_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    from coderaven.benchmarks.corpus_expanded import validate_no_answer_leakage
-
-    leaks = validate_no_answer_leakage(CORPUS_DIR)
-    if leaks:
-        raise ValueError("corpus leakage detected (CR-110):\n" + "\n".join(leaks[:10]))
-    return CORPUS_DIR
 
 
 def _write_large_repo(case_dir: Path, n_modules: int = 120) -> None:
@@ -445,6 +502,7 @@ def _write_large_repo(case_dir: Path, n_modules: int = 120) -> None:
         '    return open("/data/" + name).read()\n',
         encoding="utf-8")
     (case_dir / "manifest.json").write_text(json.dumps({
+        "corpus_version": CORPUS_VERSION,
         "held_out": True,
         "ground_truth": [
             {"category": "security", "file": "mod_059.py", "line": 4,

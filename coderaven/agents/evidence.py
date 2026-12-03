@@ -534,9 +534,14 @@ def evaluate_assertion(a: dict, run_row, snapshot_service,
             truncated = False
         needle = params.get("needle", "")
         present = needle in content
+        base["capture_complete"] = not truncated
         if ev == "output_contains":
+            if truncated and not present:
+                return {**base, "result": "not_run", "input_artifacts": hashes,
+                        "detail": "marker absent from captured prefix; full output unavailable"}
+            capture = "truncated" if truncated else "complete"
             fact = (f"marker {needle[:60]!r} {'present' if present else 'absent'} "
-                    f"in complete {stream} capture")
+                    f"in {capture} {stream} capture")
             return {**base, "result": "matched" if present else "no_match",
                     "input_artifacts": hashes, "observed_fact": fact,
                     "detail": "observed execution fact only — the marker's "

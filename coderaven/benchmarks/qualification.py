@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import statistics
 from dataclasses import dataclass
 
@@ -283,7 +284,7 @@ def equivalence_check(a: dict, b: dict, *,
     # ever compared (CR-112/CR-120 semantics preserved in the authority)
     for name, record in (("A", a), ("B", b)):
         agg = (record.get("results") or {}).get("aggregate") or {}
-        completeness = agg.get("completeness")
+        completeness = _finite_measurement(agg.get("completeness"))
         if completeness is None or completeness < 1.0:
             raise QualificationRefused(
                 f"run {name} is not complete (completeness={completeness}); "
@@ -410,6 +411,15 @@ def build_manifest(*, experiment_type: str, corpus_version, corpus_hash,
     return manifest
 
 
+def _finite_measurement(value):
+    if type(value) not in (int, float):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
 def _measurements(record: dict, contract: dict) -> tuple[dict, list[str]]:
     """Extract required + optional measurements; missing required metrics
     are reported as reasons (CR-129: undefined stays undefined)."""
@@ -417,14 +427,15 @@ def _measurements(record: dict, contract: dict) -> tuple[dict, list[str]]:
     got: dict = {}
     missing: list[str] = []
     for m in contract["required_metrics"]:
-        v = agg.get(m)
+        v = _finite_measurement(agg.get(m))
         if v is None:
             missing.append(m)
         else:
             got[m] = v
     for m in contract.get("optional_metrics", []):
-        if m in agg and agg[m] is not None:
-            got[m] = agg[m]
+        value = _finite_measurement(agg.get(m))
+        if value is not None:
+            got[m] = value
     return got, missing
 
 
@@ -647,7 +658,7 @@ def qualify_trial(record: dict, policy: ExperimentPolicy,
     results = record.get("results") or {}
     agg = results.get("aggregate") or {}
     # execution completed?
-    completeness = agg.get("completeness")
+    completeness = _finite_measurement(agg.get("completeness"))
     if completeness is None or completeness < 1.0:
         reasons.append(f"incomplete execution (completeness={completeness})")
     if results.get("partial_run"):
@@ -745,7 +756,7 @@ def qualify_trial(record: dict, policy: ExperimentPolicy,
             reasons.append("specialized trial missing experiment_type")
     return {"run_id": rid, "accepted": not reasons, "reasons": reasons,
             "measurements": measurements, "activation": _activation(record),
-            "recall": agg.get("combined_recall", agg.get("recall"))}
+            "recall": _finite_measurement(agg.get("combined_recall", agg.get("recall")))}
 
 
 # ------------------------------------------- D. group qualification
@@ -787,7 +798,7 @@ def qualify_group(records: list[dict], policy: ExperimentPolicy,
     for m in required:
         vals = [( (r.get("results") or {}).get("aggregate") or {}).get(m)
                 for r in records]
-        vals = [v for v in vals if v is not None]
+        vals = [v for raw in vals if (v := _finite_measurement(raw)) is not None]
         diagnostic[m] = {"mean": statistics.fmean(vals) if vals else None,
                          "n_recorded": len(vals)}
     min_met = len(accepted) >= policy.effective_min_trials

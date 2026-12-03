@@ -25,10 +25,8 @@ identical hash.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-import shutil
 from pathlib import Path
 
 EXPANDED_VERSION = "1.1.1-expanded-v2"
@@ -1023,16 +1021,16 @@ def generate_expanded_corpus(force: bool = False) -> Path:
     problems = validate_case_definitions()
     if problems:
         raise ValueError("expanded corpus validation failed:\n" + "\n".join(problems))
-    if EXPANDED_DIR.exists() and any(EXPANDED_DIR.iterdir()) and not force:
-        leaks = validate_no_answer_leakage(EXPANDED_DIR)
-        if leaks:
-            raise ValueError("corpus leakage detected (CR-110):\n" + "\n".join(leaks[:10]))
-        return EXPANDED_DIR
-    if EXPANDED_DIR.exists():
-        shutil.rmtree(EXPANDED_DIR)
-    EXPANDED_DIR.mkdir(parents=True)
+    from coderaven.benchmarks.corpus import _publish_corpus
+
+    return _publish_corpus(EXPANDED_DIR, EXPANDED_VERSION,
+                           {case["name"]: set(case["files"]) for case in CASES},
+                           _populate_expanded, force=force)
+
+
+def _populate_expanded(root: Path) -> None:
     for case in CASES:
-        case_dir = EXPANDED_DIR / case["name"]
+        case_dir = root / case["name"]
         case_dir.mkdir()
         sanitized = {rel: _sanitize_content(rel, content)
                      for rel, content in case["files"].items()}
@@ -1054,10 +1052,6 @@ def generate_expanded_corpus(force: bool = False) -> Path:
             manifest["expect_no_findings"] = True
         (case_dir / "manifest.json").write_text(
             json.dumps(manifest, indent=2), encoding="utf-8")
-    leaks = validate_no_answer_leakage(EXPANDED_DIR)
-    if leaks:
-        raise ValueError("corpus leakage detected (CR-110):\n" + "\n".join(leaks[:10]))
-    return EXPANDED_DIR
 
 
 def validate_case_definitions() -> list[str]:
@@ -1110,14 +1104,9 @@ def expanded_case_splits(corpus_dir: Path | None = None) -> dict[str, str]:
 
 
 def expanded_corpus_hash(corpus_dir: Path | None = None) -> str:
-    directory = corpus_dir or generate_expanded_corpus()
-    h = hashlib.sha256()
-    for p in sorted(directory.rglob("*")):
-        if p.is_file():
-            h.update(p.relative_to(directory).as_posix().encode())
-            h.update(b"\x00")
-            h.update(hashlib.sha256(p.read_bytes()).digest())
-    return h.hexdigest()
+    from coderaven.benchmarks.corpus import corpus_hash
+
+    return corpus_hash(corpus_dir or generate_expanded_corpus())
 
 
 def seeded_defect_count(corpus_dir: Path | None = None) -> int:

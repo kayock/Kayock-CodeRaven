@@ -145,6 +145,10 @@ class Agent:
     def finish_run(self, status: str, error: str | None = None) -> None:
         if self.run_id is None:
             return
+        billed = self.db.query_one(
+            "SELECT prompt_tokens, completion_tokens FROM agent_runs WHERE id = ?", (self.run_id,))
+        if billed and isinstance(self.manager, ProviderManager):
+            self.prompt_tokens, self.completion_tokens = billed
         self.db.update("agent_runs", self.run_id, {
             "status": status, "finished_at": time.time(), "error": error[:2000] if error else None,
             "calls": self.calls, "prompt_tokens": self.prompt_tokens,
@@ -200,6 +204,26 @@ class Agent:
         except Exception:
             return None
 
+    def _assert_request_budget(self, est_in: int) -> None:
+        """CR-H: mandatory request-budget enforcement (fail closed). When
+        ``request_budget_tokens`` is set (the orchestrator sets it per role
+        from the calculated prefill budget; the verifier sets it from the
+        model context), ANY inference request — batch, structured-output
+        retry with its appended correction messages, investigation followup
+        or refine — is refused if its full message estimate exceeds the
+        budget. The caller must segment or defer; an oversized request can
+        never bypass the calculated budget."""
+        budget = getattr(self, "request_budget_tokens", None)
+        if budget is None:
+            return
+        if est_in > int(budget):
+            from coderaven.ai.base import RequestBudgetExceeded
+
+            raise RequestBudgetExceeded(
+                f"request estimate {est_in} tokens exceeds the enforced "
+                f"request budget {int(budget)} "
+                f"(role={getattr(self.role, 'key', '?')})")
+
     async def complete_constrained(self, messages: list[Message], *,
                                    structured_request: dict,
                                    model_override: str | None = None) -> LLMResponse:
@@ -207,18 +231,19 @@ class Agent:
         Tokens and bookkeeping mirror ``complete``."""
         self.calls += 1
         est_in = sum(estimate_tokens(m.content) for m in messages)
+        self._assert_request_budget(est_in)
         response = await self.manager.chat(
             self.provider_name, messages, model_override or self.model,
             temperature=self.temperature, max_tokens=self.max_output_tokens,
             stream_cb=None, cancel_event=self.cancel_event,
             expected_job_key=self.inference_job_key,
             expected_snapshot_id=self.inference_snapshot_id,
-            structured_request=structured_request)
-        if response.prompt_tokens == 0:
+            structured_request=structured_request, agent_run_id=getattr(self, "run_id", None))
+        if response.prompt_tokens is None:
             response.raw_meta["prompt_tokens_estimated"] = True
             response.prompt_tokens = est_in
         self.prompt_tokens += response.prompt_tokens
-        self.completion_tokens += response.completion_tokens
+        self.completion_tokens += response.completion_tokens or 0
         return response
 
     # ------------------------------------------------------------- inference
@@ -230,19 +255,20 @@ class Agent:
         serves CR-106 task routing (same provider only, decision recorded)."""
         self.calls += 1
         est_in = sum(estimate_tokens(m.content) for m in messages)
+        self._assert_request_budget(est_in)
         response = await self.manager.chat(
             self.provider_name, messages, model_override or self.model,
             temperature=self.temperature,
             max_tokens=self.max_output_tokens if max_tokens is None else max_tokens,
             stream_cb=stream_cb, cancel_event=self.cancel_event,
             expected_job_key=self.inference_job_key,
-            expected_snapshot_id=self.inference_snapshot_id)
+            expected_snapshot_id=self.inference_snapshot_id, agent_run_id=getattr(self, "run_id", None))
         # prefer real usage; fall back to estimates (flagged in raw_meta)
-        if response.prompt_tokens == 0:
+        if response.prompt_tokens is None:
             response.raw_meta["prompt_tokens_estimated"] = True
             response.prompt_tokens = est_in
         self.prompt_tokens += response.prompt_tokens
-        self.completion_tokens += response.completion_tokens
+        self.completion_tokens += response.completion_tokens or 0
         return response, {"prompt_tokens": response.prompt_tokens,
                           "completion_tokens": response.completion_tokens}
 
@@ -316,7 +342,7 @@ class Agent:
             constrained = False
             payload = None
             cap_state = "disabled_for_wrn_protocol"
-            messages = list(messages) + [Message(
+            messages = [*list(messages), Message(
                 "user",
                 "You may request CodeRaven investigation tools via "
                 "followups: [{\"operation\": \"search_text\", "
@@ -382,21 +408,33 @@ class Agent:
                         framed.extend(frame_untrusted_result(o.to_dict()) for o in outs)
                     meta["followups_executed"] = executed
                     if framed:
-                        refine_msgs = list(messages) + [
-                            Message("assistant", (getattr(report, "summary", "") or "followups")[:1500]),
-                            Message("user", "\n".join(framed)
-                                    + "\nUsing only this evidence, respond with CompactBatch JSON. "
-                                    "Do not invent paths. followups must be []."),
-                        ]
-                        refined, rmeta = await request_structured(
-                            self, refine_msgs, schema,
-                            schema_name=schema_name, max_attempts=2,
-                            constrained=False, constrained_payload=None,
-                            db=getattr(self, "db", None),
-                            job_id=getattr(self, "job_id", None))
-                        meta["followup_refine"] = rmeta.get("outcome")
-                        if refined is not None:
-                            report = refined
+                        refine_msgs = [*list(messages),
+                                       Message("assistant", (getattr(report, "summary", "") or "followups")[:1500]),
+                                       Message("user", "\n".join(framed)
+                                               + "\nUsing only this evidence, respond with CompactBatch JSON. "
+                                               "Do not invent paths. followups must be [].")]
+                        try:
+                            refined, rmeta = await request_structured(
+                                self, refine_msgs, schema,
+                                schema_name=schema_name, max_attempts=2,
+                                constrained=False, constrained_payload=None,
+                                db=getattr(self, "db", None),
+                                job_id=getattr(self, "job_id", None))
+                        except Exception as exc:
+                            from coderaven.ai.base import RequestBudgetExceeded
+                            if not isinstance(exc, RequestBudgetExceeded):
+                                raise
+                            # CR-H: the refine request (original messages +
+                            # tool evidence) exceeds the enforced request
+                            # budget — the batch report stands as-is with its
+                            # already-collected findings; the refine is
+                            # skipped with an explicit, recorded reason.
+                            meta["followup_refine"] = "skipped_budget_guard"
+                            meta["followup_refine_reason"] = str(exc)
+                        else:
+                            meta["followup_refine"] = rmeta.get("outcome")
+                            if refined is not None:
+                                report = refined
                 for f in report.findings:
                     assembler.add_compact_finding(f)
                 meta["routing_findings"] = {
@@ -475,10 +513,27 @@ class Agent:
         budget = 6
         if iface is not None:
             budget = max(1, int(getattr(iface, "request_budget", 6)))
+        # P2.2: thinking models can spend the whole generation budget inside
+        # <think> with no closed block and no tool JSON (job 56: 7x1024
+        # think-fill, zero tools). Track consecutive non-tool responses; once
+        # the model looks stuck in its reasoning channel, explicitly ask for
+        # the JSON object ONLY — never keep paying for more silent think.
+        consecutive_no_tool = 0
+        think_exhausted = False
+        json_only_instruction = (
+            "THINKING BUDGET EXHAUSTED: stop reasoning now. Do not open a "
+            "thinking block. Respond with EXACTLY one JSON object and "
+            "nothing else — either one tool call "
+            "{\"tool\": \"search_text\", \"args\": {...}} or the final "
+            "report {\"tool\": \"report\", \"args\": {\"findings\": [...], "
+            "\"examined\": [...], \"summary\": \"...\"}}. No prose, no "
+            "markdown, no <think>.")
         for _step in range(budget + 1):
             # Use the provider generation budget. A 1024-token cap left Bryce
-            # stuck in <think> (job 56: 7×1024, empty post-think content).
-            response, _usage = await self.complete(transcript)
+            # stuck in <think> (job 56: 7x1024, empty post-think content).
+            response, _usage = await self.complete(
+                transcript,
+                max_tokens=2048 if think_exhausted else None)
             meta["als_calls"] += 1
             text = (response.content or "").strip()
             if not text:
@@ -486,9 +541,22 @@ class Agent:
             tool, args, err = parse_als_tool_call(text)
             if err or not tool:
                 meta["als_refused"] += 1
+                consecutive_no_tool += 1
                 meta.setdefault("als_steps", []).append(
                     {"step": _step, "ok": False, "error": err or "no tool",
-                     "chars": len(text)})
+                     "chars": len(text),
+                     "think_channel_only": not (response.content or "").strip()})
+                if consecutive_no_tool >= 2 and not think_exhausted:
+                    think_exhausted = True
+                    meta["think_exhausted"] = True
+                    self.events.publish(
+                        self.job_id, "warning",
+                        f"{self.role.title}: ALS responses show reasoning-channel "
+                        "exhaustion (no tool JSON after "
+                        f"{consecutive_no_tool} generations) — switching to "
+                        "JSON-only prompts at a reduced generation budget",
+                        stage="ai_analysis", agent=self.role.key,
+                        data={"consecutive_no_tool": consecutive_no_tool})
                 if getattr(self, "events", None) is not None:
                     self.events.publish(
                         self.job_id, "warning",
@@ -500,11 +568,13 @@ class Agent:
                 transcript.append(Message("assistant", text[:2000]))
                 transcript.append(Message(
                     "user",
-                    (err or "unrecognized ALS response")
-                    + "\nClose any thinking block, then emit one ALS JSON "
-                      "object {\"tool\",\"args\"} with no markdown."))
+                    (json_only_instruction if think_exhausted else
+                     (err or "unrecognized ALS response")
+                     + "\nClose any thinking block, then emit one ALS JSON "
+                       "object {\"tool\",\"args\"} with no markdown.")))
                 continue
             if tool == "report":
+                consecutive_no_tool = 0
                 payload = {"findings": args.get("findings") or [],
                            "examined": args.get("examined") or [],
                            "limitations": args.get("limitations") or [],
@@ -525,6 +595,7 @@ class Agent:
                 meta["parse_ok"] = True
                 return built, meta
             req = als_tool_to_investigation(tool, args)
+            consecutive_no_tool = 0
             if iface is None or req is None:
                 meta["als_refused"] += 1
                 transcript.append(Message("assistant", text[:2000]))

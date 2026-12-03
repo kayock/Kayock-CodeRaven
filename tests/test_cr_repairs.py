@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+import shutil as _shutil
+
+_requires_bandit = pytest.mark.skipif(
+    _shutil.which('bandit') is None,
+    reason="optional analyzer 'bandit' not installed — the test requires a REAL analyzer run (CR-183 honest 'unavailable' disclosure is covered separately)")
+
 from coderaven.core.cancel import CancelToken
 from coderaven.core.security import SecurityError, safe_relative_path
 
@@ -151,6 +157,7 @@ def test_zip_symlink_still_rejected(tmp_path):
 
 
 # --------------------------------------------------------------------- CR-009
+@_requires_bandit
 class TestAnalyzerConsent:
     def test_repo_code_analyzer_skipped_without_consent(self, tmp_path):
         from coderaven.analyzers.registry import run_selected
@@ -385,11 +392,16 @@ def test_chunk_ranges_cover_whole_file(ctx, sample_repo):
 
     ctxb = ContextBuilder(ctx.snapshots, AuditConfig())
     # shrink budget so main.py (small) would still fit; craft a big file
-    snap_id = sample_repo["snapshot_id"]
+    # 1.1.13: in a PRIVATE snapshot — the 1.1.12 version wrote into the
+    # session sample snapshot dir, planting an unregistered file that the
+    # CR-170 verifier correctly refuses on every later audit
+    from tests.conftest import private_source_copy
+
+    priv_rid, priv_path = private_source_copy(ctx, sample_repo)
     big_rel = "big_module.py"
-    big_path = ctx.snapshots.snapshot_dir(snap_id) / big_rel
-    lines = [f"line_{i} = {i}\n" for i in range(1200)]
-    big_path.write_text("".join(lines), encoding="utf-8")
+    (priv_path / big_rel).write_text(
+        "".join(f"line_{i} = {i}\n" for i in range(1200)), encoding="utf-8")
+    snap_id = ctx.snapshots.create(priv_rid, label="big-module")
     try:
         items = ctxb.build_work_items(snap_id, [big_rel], model_context=2048,
                                       context_reserve=0.5)
@@ -409,7 +421,7 @@ def test_chunk_ranges_cover_whole_file(ctx, sample_repo):
         assert fs.fully_included is False
         assert fs.end_line == items[1]["end"]   # actual delivered range
     finally:
-        big_path.unlink(missing_ok=True)
+        pass  # 1.1.13: private snapshot — nothing shared to restore
 
 
 # --------------------------------------------------------------------- CR-018
@@ -438,6 +450,8 @@ class TestDurableWorkQueue:
             if patch.get("failed_items"):
                 state["failed"] = sorted(set(state["failed"]) | set(patch["failed_items"]))
 
+        delivered = []
+
         class FakeAgent:
             job_id = sample_repo["repo_id"]
             role = type("R", (), {"key": "logic_reviewer", "title": "Logic"})()
@@ -462,6 +476,9 @@ class TestDurableWorkQueue:
                 # CR-053: completion requires acknowledging the batch's
                 # actual delivered files — a successful parse alone no
                 # longer marks unacknowledged work completed
+                delivered.extend(
+                    (fs.path, fs.start_line, fs.end_line, fs.frag_start,
+                     fs.frag_end) for fs in batch.files)
                 return BatchReport(
                     findings=[],
                     examined=[{"path": fs.path, "fully_examined": True}
@@ -477,7 +494,12 @@ class TestDurableWorkQueue:
                 FakeAgent(), sample_repo["snapshot_id"], sample_repo["repo_id"],
                 items, "mode", "task", checkpoint_cb=cb, completed_ids=set(state["completed"])))
             assert stats["failed_batches"] == 1
-            assert stats["batches"] == 1
+            # CR-H: the oversized item is now delivered in fragment
+            # sub-batches, so the batch count grows — the INVARIANT under
+            # test is unchanged: no duplicate deliveries (resume safety)
+            assert stats["batches"] >= 1
+            assert len(delivered) == len(set(delivered)), \
+                "no work unit may be delivered twice"
             assert "w1" in state["completed"] or state["completed"]
             assert state["failed"] or stats["failed_items"]
         finally:
@@ -894,7 +916,10 @@ class TestBenchmarkScorer:
         r = score_findings([], self.GT)
         assert r["recall"] == 0.0 and r["precision"] is None
         r2 = score_findings([], [])
-        assert r2["recall"] is None and r2["false_positives"] == 0
+        # IR-018 (1.1.17): absent ground truth is UNRESOLVABLE — claims are
+        # not adjudicated false and the scores stay undefined.
+        assert r2["recall"] is None and r2["false_positives"] is None
+        assert r2["ground_truth_status"] == "absent"
 
 
 # --------------------------------------------------------------------- CR-019

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from coderaven.api.context import get_context
 from coderaven.core.security import SecurityError, safe_relative_path
@@ -70,6 +70,7 @@ def analyzer_status():
 
 
 class AnalyzerProbeRequest(BaseModel):
+    analyzer_consent: list[str] = Field(default_factory=list)
     repository_id: int
     analyzers: list[str]
     snapshot_id: int | None = None
@@ -182,13 +183,12 @@ async def github_pr_ingest(req: GitHubPRRequest):
         f"fetched {result['fetched']}/{result['requested']}; "
         f"removed {len(result['removed'])}"
     )
-    rid = ctx.db.insert("repositories", {
+    rid, snap_id = ctx.snapshots.publish_import({
         "name": name, "source_type": "github",
         "source_url": f"https://github.com/{req.owner}/{req.repo}/pull/{req.pr_number}",
         "local_path": str(local_path), "notes": provenance,
         "created_at": _time.time(), "updated_at": _time.time(),
-    })
-    snap_id = ctx.snapshots.create(rid, label=f"pr-{req.pr_number}-{result['head_sha'][:8]}")
+    }, label=f"pr-{req.pr_number}-{result['head_sha'][:8]}")
     return {"repository_id": rid, "snapshot_id": snap_id, "files": len(contents),
             "head_sha": result["head_sha"], "base_sha": result["base_sha"],
             "changed_total": result["changed_total"], "removed": len(result["removed"]),

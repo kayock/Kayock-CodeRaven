@@ -4,6 +4,20 @@ from pathlib import Path
 
 import pytest
 
+import shutil as _shutil
+
+import pytest as _pytest
+
+_requires_ruff = _pytest.mark.skipif(
+    _shutil.which("ruff") is None,
+    reason="optional analyzer 'ruff' not installed in this environment — "
+           "the test requires a REAL ruff run (honest 'unavailable' "
+           "disclosure is exercised by the unavailable-path tests)")
+_requires_bandit = _pytest.mark.skipif(
+    _shutil.which("bandit") is None,
+    reason="optional analyzer 'bandit' not installed in this environment — "
+           "the test requires a REAL bandit run")
+
 from coderaven.analyzers.base import (
     AnalyzerResult,
     Finding,
@@ -23,6 +37,10 @@ class TestRegistry:
                          "debug-statements", "task-markers"):
             assert expected in ids, f"{expected} not registered"
 
+    @_pytest.mark.skipif(
+        _shutil.which("ruff") is None,
+        reason="registry availability assertions need the optional ruff "
+               "binary; the unavailable path is covered by other tests")
     def test_detect_all_reports_honest_status(self):
         from coderaven.analyzers.registry import detect_all
 
@@ -42,6 +60,7 @@ class TestRegistry:
         assert "no analyzer registered" in out[0][2].error
 
 
+@_requires_ruff
 class TestRuffIntegration:
     def test_ruff_real_findings(self, tmp_path):
         from coderaven.analyzers.registry import instantiate
@@ -63,7 +82,15 @@ class TestRuffIntegration:
         assert analyzer.applicable([{"language": "Python"}]) is True
 
 
+@_requires_bandit
 class TestBanditIntegration:
+    # IR-010 (1.1.17): analyzer-dependent tests must VALIDATE their
+    # prerequisite — without bandit installed this test used to fail on
+    # status != "completed" instead of honestly skipping.
+    @_pytest.mark.skipif(
+        _shutil.which("bandit") is None,
+        reason="optional analyzer 'bandit' not installed — the test "
+               "requires a real analyzer run")
     def test_bandit_finds_sql_injection(self, tmp_path):
         from coderaven.analyzers.registry import instantiate
 
@@ -126,9 +153,15 @@ class TestFindingSchema:
 
         a = Finding(uid="1", title="SQL injection in login", severity="high", confidence=0.9,
                     category="security", file_path="app/db.py", line_start=42)
+        # IR-056 (1.1.17): the 5-line bucket merged DISTINCT defects — the
+        # key now uses the EXACT line, so 42 and 43 are different defects.
         b = Finding(uid="2", title="SQL injection in login", severity="high", confidence=0.9,
                     category="security", file_path="app/db.py", line_start=43)
-        assert dedup_key(a) == dedup_key(b)  # same 5-line bucket
+        assert dedup_key(a) != dedup_key(b)  # distinct lines, distinct keys
+        a2 = Finding(uid="4", title="SQL injection in login", severity="high",
+                     confidence=0.9, category="security", file_path="app/db.py",
+                     line_start=42)
+        assert dedup_key(a) == dedup_key(a2)  # same identity is stable
         c = Finding(uid="3", title="Totally different thing", severity="low", confidence=0.1,
                     category="lint", file_path="other.py", line_start=200)
         assert dedup_key(a) != dedup_key(c)

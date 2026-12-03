@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 
+from coderaven.repo.languages import physical_line_count
 from coderaven.db.database import Database
 
 AI_STATES = ["not_examined", "partially_examined", "fully_examined", "excluded",
@@ -46,22 +47,41 @@ class CoverageTracker:
 
     # ------------------------------------------------------------ lifecycle
     def initialize(self, job_id: int, snapshot_id: int, snapshot_service) -> int:
-        """Create coverage rows for every snapshot file with honest defaults."""
+        """Create coverage rows for every snapshot file with honest defaults.
+        CR-173: the file's real source extent (total lines) is recorded so
+        completeness can be measured against the FILE, not against whatever
+        excerpt happened to be delivered."""
         files = snapshot_service.files(snapshot_id, include_excluded=True)
         rows = []
+        extents: dict[str, int | None] = {}
         for f in files:
-            if f["status"] == "active" and not f["excluded"] and not f["binary"] and f.get("language"):
-                ai_state, static_state, test_state = "not_examined", "not_examined", "not_examined"
-            elif f["status"] == "active" and (f["binary"] or not f.get("language")):
+            if f["status"] == "active" and not f["excluded"] and not f["binary"]:
+                # 1.1.12 audit: an unknown-extension TEXT file still reaches
+                # agents (indexable_files has no language filter) and agents
+                # DO acknowledge examining it — marking it "unsupported"
+                # permanently refused that credit (record_agent_review
+                # returns early). Only BINARY content is not AI-inspectable.
+                ai_state, static_state, test_state = ("not_examined",
+                                                      "not_examined",
+                                                      "not_examined")
+                # CR-173: source extent for honest completeness accounting
+                try:
+                    content = snapshot_service.file_content(snapshot_id,
+                                                            f["path"])
+                    extents[f["path"]] = physical_line_count(content)
+                except Exception:
+                    extents[f["path"]] = None
+            elif f["status"] == "active" and f["binary"]:
                 ai_state, static_state, test_state = "unsupported", "unsupported", "unsupported"
             else:
                 ai_state, static_state, test_state = "excluded", "excluded", "excluded"
             rows.append((job_id, f["path"], f.get("language"), ai_state, static_state,
-                         test_state, "[]", "[]", None, time.time()))
+                         test_state, "[]", "[]", None, time.time(),
+                         extents.get(f["path"])))
         self.db.executemany(
             "INSERT INTO coverage (job_id, file_path, language, ai_state, static_state, "
-            "test_state, agents_json, analyzers_json, notes, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "test_state, agents_json, analyzers_json, notes, updated_at, total_lines) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT DO NOTHING", rows)
         return len(rows)
 
@@ -108,16 +128,49 @@ class CoverageTracker:
             # no chunk manifest recorded (legacy/direct calls): the explicit
             # fully flag is the only available signal
             covered = bool(fully) or bool(rs.get("fully"))
+        total_lines = row.get("total_lines")
+        if total_lines:
+            try:
+                total_lines = int(total_lines)
+            except (TypeError, ValueError):
+                total_lines = None
+        if total_lines and total_lines > 0 and (rs.get("acked") or []):
+            # CR-173: extent completion applies when chunk spans were
+            # acknowledged — a partial excerpt can never satisfy the file's
+            # real extent. Legacy direct calls without any chunk manifest
+            # keep the explicit whole-file contract (CR-051 fallback): there
+            # is no span evidence to contradict, and the caller asserted a
+            # complete examination.
+            ack_spans = [(int(s), int(e)) for (s, e) in (rs.get("acked") or [])]
+            # IR-015 (1.1.17): acknowledgement alone cannot credit content
+            # that was NEVER DELIVERED — the extent check runs on the
+            # acknowledged spans INTERSECTED with the actually-delivered
+            # spans (when a delivery manifest exists).
+            if delivered_spans:
+                ack_set = set(ack_spans)
+                deliv_set = {(int(s), int(e)) for (s, e, _i) in delivered_spans}
+                effective = sorted(ack_set & deliv_set)
+            else:
+                effective = ack_spans
+            covered = self._spans_cover_extent(effective, total_lines)
         rs["fully"] = bool(covered)
         rs["ranges"] = rs["acked"]
         rs["chunks"] = len(rs.get("acked") or [])
         roles[agent_key] = rs
         aggregate_full = all(r.get("fully") for r in roles.values()) and bool(roles)
-        if row["ai_state"] in ("not_examined", "partially_examined"):
+        # CR-159: analysis_failed is a HISTORICAL event, not a current-state
+        # prison — a later successful whole-file acknowledgement must improve
+        # the aggregate from the authoritative role records (reproduced: the
+        # aggregate stayed analysis_failed after a fully-examined pass). The
+        # failure reason is preserved in notes; current coverage reflects
+        # what has actually been acknowledged now. Only files that cannot
+        # receive AI inspection at all (excluded/unsupported) keep their state.
+        if row["ai_state"] in ("not_examined", "partially_examined",
+                               "analysis_failed"):
             new_state = "fully_examined" if aggregate_full else "partially_examined"
         elif row["ai_state"] == "fully_examined":
             new_state = "fully_examined" if aggregate_full else "partially_examined"
-        else:   # excluded/unsupported/analysis_failed keep their state
+        else:   # excluded/unsupported keep their state
             new_state = row["ai_state"]
         self.db.update("coverage", row["id"], {
             "agents_json": json.dumps(agents),
@@ -126,6 +179,18 @@ class CoverageTracker:
             "notes": notes if notes else row["notes"],
             "updated_at": time.time(),
         })
+
+    @staticmethod
+    def _spans_cover_extent(acked: list, total_lines: int) -> bool:
+        """CR-173: True when the union of acknowledged spans covers the
+        file's WHOLE source extent [1..total_lines]. This is the honest
+        completion test — delivery-relative coverage cannot credit an
+        excerpt as a full examination."""
+        if not acked or not total_lines or int(total_lines) <= 0:
+            return False
+        return bool(CoverageTracker._spans_cover(
+            [(int(s), int(e), True) for (s, e) in acked],
+            [(1, int(total_lines), True)]))
 
     @staticmethod
     def _spans_cover(acked: list, delivered: list) -> bool:
@@ -185,7 +250,13 @@ class CoverageTracker:
         return (agent_key in json.loads(row["agents_json"] or "[]")
                 and row["ai_state"] == "fully_examined")
 
-    def record_analyzer(self, job_id: int, paths: list[str], analyzer_id: str) -> None:
+    def record_analyzer(self, job_id: int, paths: list[str], analyzer_id: str,
+                        complete: bool | None = None) -> None:
+        """Record one analyzer's execution over paths. ``complete`` states
+        whether the file's applicable analyzer set is now fully covered —
+        1.1.12 audit: ANY covered analyzer flipped the state to
+        fully_examined even when OTHER selected analyzers skipped the file,
+        overstating static coverage against METRIC_DEFINITIONS."""
         for path in paths:
             row = self._touch(job_id, path)
             if not row or row["static_state"] in ("excluded", "unsupported"):
@@ -193,7 +264,19 @@ class CoverageTracker:
             analyzers = json.loads(row["analyzers_json"] or "[]")
             if analyzer_id not in analyzers:
                 analyzers.append(analyzer_id)
-            state = "fully_examined" if analyzers else row["static_state"]
+            if complete is True:
+                state = "fully_examined"
+            elif complete is False:
+                state = "partially_examined"
+            else:
+                # IR-014 (1.1.17): an unspecified completion flag means ONE
+                # analyzer finished — that is PARTIAL static coverage unless
+                # the caller proves every applicable analyzer covered the
+                # file (pass complete=True). 1.1.16 guessed fully_examined
+                # here and overstated static coverage.
+                state = ("partially_examined" if row["static_state"]
+                         in ("not_examined", "fully_examined")
+                         else row["static_state"])
             self.db.update("coverage", row["id"], {
                 "analyzers_json": json.dumps(analyzers), "static_state": state,
                 "updated_at": time.time(),

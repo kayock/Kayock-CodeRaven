@@ -52,6 +52,10 @@ def present_tier(finding: dict) -> Presentation:
     if status in INCONCLUSIVE_STATUSES:
         reasons.append(f"status {status}: unresolved uncertainty kept visible")
         return Presentation("inconclusive", reasons)
+    if status in ("informational", "tool_warning"):
+        reasons.append(f"status {status}: analyzer observation retained from "
+                       "the tool, not a defect claim and not AI-verified")
+        return Presentation("informational", reasons)
     if severity == "info" or category in RECOMMENDATION_CATEGORIES:
         reasons.append(f"informational ({category or severity}) — not a defect claim")
         return Presentation("informational", reasons)

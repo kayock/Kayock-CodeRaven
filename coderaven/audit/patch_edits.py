@@ -132,16 +132,47 @@ def apply_edit(content: str, proposal: EditProposal) -> str:
     return content.replace(proposal.original, proposal.replacement, 1)
 
 
+NOEOL_MARKER = "\\ No newline at end of file\n"
+
+
+def _git_lines(text: str) -> list[str]:
+    """Split on LF, retaining CR and other characters as source bytes."""
+    *terminated, tail = text.split("\n")
+    lines = [line + "\n" for line in terminated]
+    if tail:
+        lines.append(tail)
+    return lines
+
+
 def generate_unified_diff(path: str, before: str, after: str, *,
                           from_label: str | None = None,
                           to_label: str | None = None) -> str:
-    """Deterministic in-application unified diff (Phase 8.1)."""
+    """Deterministic in-application unified diff (Phase 8.1).
+
+    IR-030/IR-032 (1.1.17): difflib does not emit GNU ``\\ No newline at
+    end of file`` markers, so a diff for a file WITHOUT a trailing newline
+    was malformed for `git apply` (the application path) while validation
+    still accepted it — the two EOF-newline semantics disagreed. The
+    generator now appends the marker after every diff line whose source
+    line has no terminating newline, exactly as GNU diff does, making the
+    validation diff and the applied diff agree byte-for-byte."""
     from_label = from_label or "a/" + path
     to_label = to_label or "b/" + path
-    diff = difflib.unified_diff(before.splitlines(keepends=True),
-                                after.splitlines(keepends=True),
-                                fromfile=from_label, tofile=to_label)
-    return "".join(diff)
+    diff = difflib.unified_diff(
+        _git_lines(before), _git_lines(after),
+        fromfile=from_label, tofile=to_label)
+    out: list[str] = []
+    for index, raw in enumerate(diff):
+        # Only the first two records are file headers. A changed source
+        # line can also start with three hyphens or plus signs.
+        if index >= 2 and not raw.endswith("\n"):
+            # no-EOL file line: GNU diff writes the payload WITH a newline
+            # followed by the marker line (IR-030)
+            out.append(raw + "\n")
+            out.append(NOEOL_MARKER)
+        else:
+            out.append(raw if raw.endswith("\n") else raw + "\n")
+    return "".join(out)
 
 
 def validate_proposal_against_snapshot(proposal: EditProposal, snapshot_files: set[str],

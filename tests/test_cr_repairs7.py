@@ -493,7 +493,8 @@ class TestPreExecutionPlanAuthorization:
         job, fid, spec_id, plan_id, engine = self._plan(ctx, sample_repo, "P2")
         r = self._approve_via_api(client, fid, spec_id, "python -c \"print('x')\"")
         plan_id = r.json()["plan_id"]
-        claim_plan(ctx, plan_id) if False else None
+        # (a pre-claim would change the state this test verifies; the
+        # execution-refusal path is exercised with an unclaimed plan)
         ctx.db.execute("UPDATE assertion_specs SET status = 'revoked' WHERE id = ?",
                        (spec_id,))
         r = client.post(f"/api/findings/{fid}/reproduction/execute", json={

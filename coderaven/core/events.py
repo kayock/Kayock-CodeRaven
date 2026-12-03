@@ -22,6 +22,11 @@ class EventBus:
         self._global: set[asyncio.Queue] = set()
         self._max_queue = max_queue
         self._counter = 0
+        # IR-036 (1.1.17): overflow must never be silent — every dropped
+        # live delivery is counted per subscriber queue (the queue object
+        # itself carries _crv_dropped, read by the SSE stream to trigger a
+        # DB replay of the gap) and globally on the bus.
+        self.dropped_events = 0
 
     # ------------------------------------------------------------------ emit
     def publish(self, job_id: int | None, level: str, message: str, *,
@@ -72,12 +77,22 @@ class EventBus:
         else:
             self._put_nowait(q, event)
 
-    @staticmethod
-    def _put_nowait(q: asyncio.Queue, event: dict) -> None:
+    def _put_nowait(self, q: asyncio.Queue, event: dict) -> None:
         try:
             q.put_nowait(event)
         except asyncio.QueueFull:
-            pass  # drop under backpressure; clients replay from DB
+            # IR-036 (1.1.17): the drop is RECORDED on the queue object so
+            # the SSE stream can detect the gap and replay the missing
+            # durable events from the database — 1.1.16 dropped silently
+            # and the live stream never learned an event was missing.
+            try:
+                q._crv_dropped = getattr(q, "_crv_dropped", 0) + 1
+            except Exception:
+                pass
+            self.dropped_events += 1
+            log.debug("subscriber queue overflow: dropped event %s "
+                      "(queue total %d)", event.get("id"),
+                      getattr(q, "_crv_dropped", 0))
 
     # ------------------------------------------------------------ subscribing
     def subscribe(self, job_id: int | None) -> asyncio.Queue:

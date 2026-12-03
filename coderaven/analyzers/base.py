@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from contextvars import ContextVar
 import shutil
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 log = logging.getLogger("coderaven.analyzers")
 
@@ -226,30 +227,46 @@ def parse_json_output(text: str) -> object | None:
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        start = text.find("{") if "{" in text else text.find("[")
-        if start == -1:
-            return None
-        opener = text[start]
-        closer = "}" if opener == "{" else "]"
-        end = text.rfind(closer)
-        if end <= start:
-            return None
-        try:
-            return json.loads(text[start:end + 1])
-        except json.JSONDecodeError:
-            return None
+        # A line-leading delimiter denotes the outer payload, including
+        # malformed arrays. Known bracketed log levels are ordinary noise.
+        diagnostic = re.compile(r"\s*\[(?:debug|info|warn(?:ing)?|error|trace|notice)\]\s*",
+                                re.IGNORECASE)
+        inline = re.compile(r'\{|\[(?=\s*(?:[{"\[\]\-0-9]|true|false|null))')
+        decoder = json.JSONDecoder()
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            prefix = diagnostic.match(line)
+            body = line[prefix.end():] if prefix else line
+            stripped = body.lstrip()
+            match = inline.search(body) if not stripped.startswith(("{", "[")) else None
+            if stripped.startswith(("{", "[")) or match:
+                index = len(line) - len(body)
+                index += match.start() if match else len(body) - len(stripped)
+                try:
+                    return decoder.raw_decode(text, offset + index)[0]
+                except json.JSONDecodeError:
+                    return None
+            offset += len(line)
+        return None
 
 
 def rel_path(raw: str, root: Path) -> str | None:
     """Normalize a tool-reported path to a repo-relative POSIX path."""
     try:
-        p = Path(raw.replace("\\", "/"))
+        normalized = raw.replace("\\", "/")
+        # A POSIX-rooted analyzer result is absolute even on Windows, where
+        # Path('/x').is_absolute() is false without a drive letter.
+        posix_absolute = PurePosixPath(normalized).is_absolute()
+        p = Path(normalized)
+        if posix_absolute and not p.is_absolute():
+            return None
         if p.is_absolute():
             p_res = p.resolve()
             r_res = root.resolve()
-            if str(p_res).startswith(str(r_res)):
+            try:
                 return p_res.relative_to(r_res).as_posix()
-            return None
+            except ValueError:
+                return None
         return p.as_posix()
     except (ValueError, OSError):
         return None

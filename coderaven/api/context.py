@@ -17,6 +17,48 @@ from coderaven.repo.snapshot import SnapshotService
 log = logging.getLogger("coderaven.app")
 
 
+# Serialize the database commit and publication of settings within this process.
+SETTINGS_LOCK = threading.RLock()
+AUDIT_SETTING_TYPES = {
+    "max_concurrent_agents": int,
+    "max_concurrent_jobs": int,
+    "enable_verification": bool,
+    "verify_min_severity": str,
+}
+
+
+RESTART_AUDIT_SETTINGS = frozenset({"max_concurrent_agents", "max_concurrent_jobs"})
+
+
+def read_audit_settings(config, db) -> dict:
+    """Read one committed snapshot of the operator's requested settings."""
+    values = {name: getattr(config.audit, name) for name in AUDIT_SETTING_TYPES}
+    for row in db.query("SELECT key, value FROM settings WHERE key LIKE 'audit.%'"):
+        name = row["key"].removeprefix("audit.")
+        converter = AUDIT_SETTING_TYPES.get(name)
+        text = row["value"]
+        try:
+            if converter is bool and text.casefold() in {"true", "false"}:
+                value = text.casefold() == "true"
+            elif converter is int and int(text) >= 1:
+                value = int(text)
+            elif converter is str and text:
+                value = text
+            else:
+                continue
+        except (TypeError, ValueError):
+            continue
+        values[name] = value
+
+    return values
+
+
+def load_audit_settings(config, db) -> None:
+    """Initialize settings, including pool sizes that take effect at restart."""
+    for name, value in read_audit_settings(config, db).items():
+        setattr(config.audit, name, value)
+
+
 @dataclass
 class AppContext:
     config: Config
@@ -44,6 +86,7 @@ def build_context(config_path: str | None = None) -> AppContext:
     cfg.ensure_dirs()
     setup_logging(cfg.server.log_level, str(Path(cfg.data_dir) / "coderaven.log"))
     db = Database(cfg.database.path)
+    load_audit_settings(cfg, db)
     events = EventBus(db)
     snapshots = SnapshotService(db, cfg.repos_dir, cfg.work_dir,
                                 cfg.indexing.exclusions, cfg.indexing.max_file_size,

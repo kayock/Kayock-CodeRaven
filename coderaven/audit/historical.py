@@ -50,14 +50,11 @@ def _legacy_match(a: dict, b: dict) -> bool:
 def compare_findings(previous: list[dict], current: list[dict]) -> dict:
     """Classify current findings against the previous audit. Pure function;
     the caller persists the record and publishes events."""
-    prev_by_fp: dict[str, dict] = {}
-    prev_unfingered: list[dict] = []
+    prev_by_fp: dict[str, list[dict]] = {}
     for f in previous:
         fp = f.get("finding_fingerprint")
         if fp:
-            prev_by_fp.setdefault(fp, f)
-        else:
-            prev_unfingered.append(f)
+            prev_by_fp.setdefault(fp, []).append(f)
     consumed: set[int] = set()
     classifications: list[dict] = []
     counts = {"existing": 0, "moved": 0, "new": 0, "resolved": 0,
@@ -67,7 +64,7 @@ def compare_findings(previous: list[dict], current: list[dict]) -> dict:
         prior = None
         basis = None
         if fp:
-            prior = prev_by_fp.get(fp)
+            prior = next((p for p in prev_by_fp.get(fp, []) if id(p) not in consumed), None)
             if prior is not None:
                 basis = "stable_fingerprint"
                 consumed.add(id(prior))
@@ -77,7 +74,7 @@ def compare_findings(previous: list[dict], current: list[dict]) -> dict:
             # no previous fingerprint is genuinely NEW (never silently
             # re-matched by path/evidence similarity)
             for p in previous:
-                if _legacy_match(p, c):
+                if id(p) not in consumed and _legacy_match(p, c):
                     prior = p
                     basis = "legacy_conservative"
                     consumed.add(id(p))
@@ -87,16 +84,20 @@ def compare_findings(previous: list[dict], current: list[dict]) -> dict:
             classifications.append({"status": "new", "current_uid": c.get("uid"),
                                     "basis": "no prior fingerprint or legacy match"})
             continue
-        if _key(prior) == _key(c):
+        prev_status = (prior.get("status") or "").lower()
+        # IR-066 (1.1.17): the classification totals must be EXCLUSIVE —
+        # 1.1.16 incremented existing/moved AND recurring for the same
+        # finding, so the counts no longer summed to the number of current
+        # findings.
+        if prev_status in ("verified_repair", "false_positive"):
+            counts["recurring"] += 1
+            status = "recurring"
+        elif _key(prior) == _key(c):
             counts["existing"] += 1
             status = "existing"
         else:
             counts["moved"] += 1
             status = "moved"
-        prev_status = (prior.get("status") or "").lower()
-        if prev_status in ("verified_repair", "false_positive"):
-            counts["recurring"] += 1
-            status = "recurring"
         classifications.append({
             "status": status, "current_uid": c.get("uid"),
             "previous_uid": prior.get("uid"),
@@ -109,6 +110,16 @@ def compare_findings(previous: list[dict], current: list[dict]) -> dict:
     resolved = []
     for p in previous:
         if id(p) not in consumed:
+            # IR-064 (1.1.17): a fingerprint-LESS legacy finding that never
+            # matched anything is UNRESOLVED-MATCHED-AT-BEST, not resolved
+            # (the docstring promised this; 1.1.16 counted it as resolved).
+            if not p.get("finding_fingerprint"):
+                counts["legacy_unresolved"] += 1
+                resolved.append({"uid": p.get("uid"),
+                                 "status": "legacy_unresolved",
+                                 "file_path": p.get("file_path"),
+                                 "line_start": p.get("line_start")})
+                continue
             counts["resolved"] += 1
             resolved.append({"previous_uid": p.get("uid"),
                              "file_path": p.get("file_path"),
@@ -117,7 +128,7 @@ def compare_findings(previous: list[dict], current: list[dict]) -> dict:
             "counts": counts,
             "classifications": classifications,
             "resolved": resolved,
-            "legacy_findings_without_fingerprint": len(prev_unfingered),
+            "legacy_findings_without_fingerprint": sum(not item.get("finding_fingerprint") for item in previous),
             "note": ("fingerprints are content-derived (path+symbol+family+"
                      "rule+evidence); line shifts move findings instead of "
                      "fabricating resolutions (CR-114)")}

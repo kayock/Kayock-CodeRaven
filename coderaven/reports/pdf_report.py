@@ -73,8 +73,9 @@ def export_pdf(data: dict, path: Path) -> str:
         + ("This audit is explicitly PARTIAL; findings may be missed."
            if data["summary"].get("completeness") == "incomplete" else
            "All files in scope received at least partial AI inspection."), body))
-    for lim in data["summary"].get("limitations", [])[:8]:
-        story.append(Paragraph(f"• {lim}", small))
+    import html as _html
+    for lim in data["summary"].get("limitations", []):
+        story.append(Paragraph(f"• {_html.escape(str(lim))}", small))
 
     story.append(Paragraph("Methodology", h2))
     story.append(Paragraph(
@@ -96,7 +97,7 @@ def export_pdf(data: dict, path: Path) -> str:
     story.append(_table(["Analyzer", "Status", "Findings", "Note"], arows))
 
     story.append(Paragraph("Findings", h2))
-    findings = data["findings"][:120]
+    findings = data["findings"]
     if not findings:
         story.append(Paragraph("No findings recorded for this audit.", body))
     frows = []
@@ -137,7 +138,8 @@ def export_pdf(data: dict, path: Path) -> str:
     qual = data["qualification"]
     if qual:
         story.append(Paragraph(VERDICT_LABELS.get(qual["verdict"], qual["verdict"].upper()), h2))
-        story.append(Paragraph(qual["rationale"], body))
+        import html as _html
+        story.append(Paragraph(_html.escape(qual["rationale"] or ""), body))
         crows = [[c["title"], c["status"], (c.get("evidence") or "")[:120]] for c in qual.get("checks", [])]
         story.append(_table(["Check", "Status", "Evidence"], crows))
     else:

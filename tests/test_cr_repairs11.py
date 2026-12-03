@@ -560,8 +560,14 @@ class TestConservativeMerging:
         assert survivor in merged_away and "dup-a" in merged_away and "dup-b" in merged_away
         assert m["origin_agent"] in ("logic_reviewer", "security_reviewer")
         assert m["strategy"] in ("exact_key", "similarity")
-        assert "[Merged duplicate evidence" in (ctx.db.query_one(
-            "SELECT evidence FROM findings WHERE uid = ?", (survivor,))["evidence"] or "")
+        # 1.1.6 issue-14: the survivor's evidence stays EXACTLY what its
+        # agent produced (concatenation broke later evidence_in_source);
+        # the merged row's evidence is preserved in finding_merges instead.
+        survivor_row = ctx.db.query_one(
+            "SELECT evidence, merged_count FROM findings WHERE uid = ?", (survivor,))
+        assert (survivor_row["evidence"] or "") == "breakpoint()"
+        assert survivor_row["merged_count"] == 1
+        assert (m["evidence"] or "") == "breakpoint()"
 
 
 # --------------------------------------------------------------------- CR-103

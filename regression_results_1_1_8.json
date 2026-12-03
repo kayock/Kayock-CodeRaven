@@ -1,0 +1,12 @@
+{
+  "generator": "scripts/gen_regression_report.py",
+  "source": "/tmp/junit118.xml (pytest --junitxml)",
+  "command": "python -m pytest tests/ --tb=short -q --junitxml=/tmp/junit118.xml",
+  "collected": 862,
+  "executed": 862,
+  "passed": 852,
+  "failed": 0,
+  "errors": 0,
+  "skipped": 10,
+  "xfail": 0
+}

@@ -63,8 +63,11 @@ def validate_reviewbench_manifest(data: object) -> list[dict]:
             problems.append(f"{where}: not an object")
             continue
         for key in ("instance_id", "repo"):
-            if not (inst.get(key) or "").strip():
+            value = inst.get(key)
+            if value is None or (isinstance(value, str) and not value.strip()):
                 problems.append(f"{where}: missing {key!r}")
+            elif not isinstance(value, str):
+                problems.append(f"{where}: {key!r} must be a string")
         findings = inst.get("findings")
         if findings is None:
             problems.append(f"{where}: missing 'findings' (empty list allowed)")
@@ -75,14 +78,28 @@ def validate_reviewbench_manifest(data: object) -> list[dict]:
                 if not isinstance(f, dict):
                     problems.append(f"{where}.findings[{j}]: not an object")
                     continue
-                if not (f.get("file") or "").strip():
-                    problems.append(f"{where}.findings[{j}]: missing 'file'")
-                sev = (f.get("severity") or "medium").lower()
-                if sev not in ALLOWED_SEVERITY:
-                    problems.append(f"{where}.findings[{j}]: severity {sev!r}")
-                producer = (f.get("producer") or "human").lower()
-                if producer not in ALLOWED_PRODUCER:
-                    problems.append(f"{where}.findings[{j}]: producer {producer!r}")
+                location = f"{where}.findings[{j}]"
+                file = f.get("file")
+                if not isinstance(file, str) or not file.strip():
+                    problems.append(f"{location}: 'file' must be a non-empty string")
+                for field, allowed in (("severity", ALLOWED_SEVERITY),
+                                       ("producer", ALLOWED_PRODUCER)):
+                    value = f.get(field)
+                    if value is not None and (not isinstance(value, str)
+                                              or (value and value.lower() not in allowed)):
+                        problems.append(f"{location}: invalid {field} {value!r}")
+                for field in ("message", "category"):
+                    value = f.get(field)
+                    if value is not None and not isinstance(value, str):
+                        problems.append(f"{location}: {field!r} must be a string")
+                line = f.get("start_line")
+                if line is not None and line != "":
+                    try:
+                        if isinstance(line, bool) or not isinstance(line, (int, str)):
+                            raise ValueError
+                        int(line)
+                    except ValueError:
+                        problems.append(f"{location}: 'start_line' must be an integer")
         clean.append(inst)
     if problems:
         raise BenchmarkImportError(

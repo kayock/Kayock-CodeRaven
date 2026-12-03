@@ -67,11 +67,15 @@ def test_coverage_states_after_audit(ctx, sample_repo):
     job_id = _make_job(ctx, sample_repo)
     run_job_sync(ctx, job_id)
     cov = CoverageTracker(ctx.db).summary(job_id)
-    # main.py, __init__.py, requirements.txt (no language => unsupported), README.md
+    # main.py, __init__.py, requirements.txt, README.md — 1.1.12 (audit):
+    # unknown-extension TEXT files are AI-inspectable (agents receive them
+    # and acknowledge examining them), so they are no longer marked
+    # "unsupported"; only binary content is not AI-inspectable
     assert cov["total_files"] == 4
     assert cov["static"]["fully_examined"] >= 1
-    assert cov["static"]["unsupported"] == 1      # requirements.txt honestly marked
-    assert cov["ai"]["unsupported"] == 1
+    assert cov["ai"].get("unsupported", 0) == 0
+    assert cov["ai"].get("not_examined", 0) + cov["ai"].get("partially_examined", 0) \
+        + cov["ai"].get("fully_examined", 0) == 4
 
 
 def test_verification_of_finding_without_model(ctx, sample_repo):

@@ -80,17 +80,52 @@ PROFILES = {
 }
 
 
+import logging
+
+log = logging.getLogger("coderaven.agents.profiles")
+
+
 def resolve_profile(job_cfg: dict, cfg_audit, mode: str) -> tuple[str, ReviewProfile]:
-    """CR-106: resolve the review profile for THIS audit. Precedence:
-    explicit job configuration > operator config > mode default. Mode
-    defaults PRESERVE 1.0.x behavior: quick_review -> quick_review,
-    focused -> focused_investigation, everything else -> exhaustive_audit.
-    intelligent_audit is an explicit operator choice, never a silent
-    downgrade of a comprehensive audit."""
-    explicit = (job_cfg or {}).get("review_profile") or getattr(
-        cfg_audit, "review_profile", "auto")
-    if explicit and explicit != "auto" and explicit in PROFILES:
-        return explicit, PROFILES[explicit]
+    """CR-106 (rev. 1.1.6): resolve the review profile for THIS audit.
+
+    Precedence, with a hard anti-downgrade rule (P1.1):
+      1. An explicit JOB-level ``review_profile`` is always honored — it is
+         the operator's per-audit decision (the New Audit form can request
+         intelligent_audit for a full-repository run and get risk targeting).
+      2. An operator YAML ``review_profile`` applies only when the profile's
+         ``modes_hint`` matches the audit mode (quick_review -> quick_review,
+         focused -> focused_investigation). A YAML default must NEVER shrink
+         a comprehensive mode: job 65 ran Full Repository Audit with the
+         Station yaml ``intelligent_audit`` and silently scheduled ONE
+         specialist instead of the mode's reviewer list. Comprehensive modes
+         keep their mode default unless the JOB asks otherwise; the
+         refusal is disclosed in the adaptive plan (production_plan).
+      3. Otherwise the mode default applies (quick_review -> quick_review,
+         everything else -> exhaustive_audit).
+    """
+    job_profile = (job_cfg or {}).get("review_profile")
+    if job_profile and job_profile != "auto" and job_profile in PROFILES:
+        return job_profile, PROFILES[job_profile]
+    operator_profile = getattr(cfg_audit, "review_profile", "auto") or "auto"
+    if operator_profile != "auto" and operator_profile in PROFILES:
+        hint = PROFILES[operator_profile].modes_hint
+        if operator_profile == "intelligent_audit":
+            # P1.1: risk-targeted selection is a JOB-LEVEL decision only. Its
+            # modes_hint names full_repository, so a hint-match test would
+            # let the yaml default shrink every Full Repository Audit — the
+            # exact job-65 failure. Comprehensive modes keep their specialist
+            # list; the New Audit form applies intelligent_audit per job.
+            pass
+        elif operator_profile == "exhaustive_audit":
+            return operator_profile, PROFILES[operator_profile]
+        elif hint == mode:
+            return operator_profile, PROFILES[operator_profile]
+        elif mode == "custom_audit":
+            # a custom audit is operator-specified end to end; honoring the
+            # yaml preference here cannot silently reduce a fixed contract
+            return operator_profile, PROFILES[operator_profile]
+        # P1.1: refuse the yaml override for a different (comprehensive)
+        # mode. The mode default stands; production_plan records why.
     if mode == "quick_review":
         return "quick_review", PROFILES["quick_review"]
     if mode == "focused":
@@ -99,14 +134,17 @@ def resolve_profile(job_cfg: dict, cfg_audit, mode: str) -> tuple[str, ReviewPro
 
 
 def production_plan(db, snapshot_id: int, mode_roles: list[str], profile_key: str,
-                    job_cfg: dict | None = None, files: list[dict] | None = None) -> dict:
+                    job_cfg: dict | None = None, files: list[dict] | None = None,
+                    operator_profile_request: str | None = None) -> dict:
     """CR-106: the ADAPTIVE work plan persisted with the audit.
     - exhaustive_audit: complete required scope (every mode role, full work
       queue) — never silently reduced.
     - intelligent_audit: risk-based specialist selection from languages and
       graph signals, intersected with the mode's allowed roles.
     - explicit job_cfg agents are ALWAYS preserved (recorded as such).
-    """
+    ``operator_profile_request`` (P1.1) records — verbatim in the plan — an
+    operator YAML profile preference that was NOT applied as a downgrade of
+    a comprehensive mode, so nothing about the scope decision is silent."""
     job_cfg = job_cfg or {}
     profile = PROFILES.get(profile_key, PROFILES["exhaustive_audit"])
     explicit = [a for a in (job_cfg.get("agents") or []) if a in set(mode_roles)]
@@ -128,6 +166,15 @@ def production_plan(db, snapshot_id: int, mode_roles: list[str], profile_key: st
     else:
         plan_agents = list(mode_roles)
         reasons["_profile"] = [f"{profile.title}: {profile.description}"]
+    if (operator_profile_request
+            and operator_profile_request not in ("auto", profile_key)
+            and operator_profile_request in PROFILES):
+        reasons["_profile_request"] = [
+            f"operator yaml review_profile={operator_profile_request!r} was "
+            f"NOT applied to this audit: it would shrink the mode's "
+            f"specialist list below {len(mode_roles)} role(s). Set "
+            "review_profile on the JOB (New Audit form or config_json) to "
+            "apply risk-targeted selection deliberately."]
     return {"profile_version": PROFILE_VERSION,
             "profile": profile_key,
             "profile_title": profile.title,
@@ -239,6 +286,17 @@ def overlay_specialist_model(manager, role_key: str, kwargs: dict,
     override — specialists still apply so production routing is real.
     """
     out = dict(kwargs or {})
+    # CA-Q7: adaptive routing is a documented feature gate. When it is
+    # disabled, the engine's authorization context binds only the job
+    # model — routing anyway would have every request refused by the
+    # model-switch guard (fail closed with zero findings). Respect the
+    # operator's configuration: no routing when the gate is off.
+    _app_cfg = getattr(manager, "config", None)
+    if _app_cfg is None:
+        _app_cfg = getattr(manager, "cfg", None)
+    _audit_cfg = getattr(_app_cfg, "audit", None)
+    if not bool(getattr(_audit_cfg, "adaptive_routing", False)):
+        return out
     pcfg = provider_config(manager, out.get("provider_name"))
     default = getattr(pcfg, "default_model", "") if pcfg else ""
     if out.get("model") and default and out["model"] != default:
@@ -280,7 +338,12 @@ def risk_based_plan(db, snapshot_id: int, files: list[dict], *,
     try:
         rows = db.query("SELECT DISTINCT language FROM files WHERE snapshot_id = ?",
                         (snapshot_id,))
-        langs = {r["language"] for r in rows if r["language"]}
+        # P1.3: the files table stores DISPLAY names ("Python", "Go");
+        # matching is case-insensitive so operator language filters and the
+        # risk plan cannot silently miss them (jobs 60-65: "python" vs
+        # "Python" selected zero targets and dropped logic_reviewer).
+        langs = {str(r["language"]).strip().lower() for r in rows
+                 if r["language"]}
         route_rows = db.query(
             "SELECT COUNT(*) AS n FROM repo_graph_edges WHERE snapshot_id = ? "
             "AND kind = 'route'", (snapshot_id,))
@@ -289,24 +352,50 @@ def risk_based_plan(db, snapshot_id: int, files: list[dict], *,
             "AND kind = 'model'", (snapshot_id,))
         has_routes = bool(route_rows and route_rows[0]["n"])
         has_models = bool(model_rows and model_rows[0]["n"])
-    except Exception:
-        pass
+    except Exception as exc:
+        # IR-074 (1.1.17): a planning-database failure used to masquerade
+        # as ABSENCE of risk signals (empty languages, no routes) and the
+        # plan degraded silently. The failure is recorded on the plan.
+        plan_error = f"risk-signal query failed: {type(exc).__name__}: {exc}"
+        log.warning("risk_based_plan: %s", plan_error)
     plan: dict[str, list[str]] = {}
-    if "python" in langs or "javascript" in langs or "typescript" in langs:
+    if {"python", "javascript", "typescript", "jsx", "tsx"} & langs:
         plan["logic_reviewer"] = ["languages present"]
     if has_routes:
         plan["api_reviewer"] = ["HTTP routes detected in the dependency graph"]
     if has_models:
         plan["database_reviewer"] = ["ORM/model declarations detected"]
-    if {"python", "go"} & langs:
+    if {"python", "go", "rust", "java", "csharp", "c#"} & langs:
         plan["concurrency_reviewer"] = ["threading/async-capable language present"]
     if langs:
         plan["security_reviewer"] = ["default for any audited codebase"]
     if not plan:
         plan["architect"] = ["fallback: no risk signals available"]
+    # IR-072 (1.1.17): the supplied analyzer and historical findings were
+    # ACCEPTED but NEVER USED — planning ignored exactly the information it
+    # was given. High-severity prior findings now strengthen the security
+    # specialist; any analyzer defect record adds a targeted note.
+    analyzer_count = len(analyzers_findings or [])
+    prior_high = sum(1 for f in (previous_findings or [])
+                     if str(f.get("severity", "")).lower()
+                     in ("critical", "high"))
+    if prior_high and "security_reviewer" not in plan:
+        plan["security_reviewer"] = [
+            f"{prior_high} high-severity finding(s) in previous audits"]
     reasons = {agent: why for agent, why in plan.items()}
+    plan_error = locals().get("plan_error")
+    if plan_error:
+        reasons["_db_error"] = [plan_error]
+    if analyzer_count:
+        reasons["_analyzer_input"] = [
+            f"{analyzer_count} analyzer finding(s) supplied to planning"]
+    if prior_high:
+        reasons["_historical_input"] = [
+            f"{prior_high} high-severity historical finding(s) consumed"]
     return {"profile_version": PROFILE_VERSION, "languages": sorted(langs),
-            "signals": {"routes": has_routes, "models": has_models},
+            "signals": {"routes": has_routes, "models": has_models,
+                        "analyzer_findings": analyzer_count,
+                        "prior_high_severity": prior_high},
             "agents": sorted(plan), "reasons": reasons}
 
 
@@ -318,16 +407,29 @@ def route_task(profile: str, task: str, configured_models: list[dict]) -> dict:
     if not configured_models:
         return {"model": None, "reason": "no configured models"}
     default = configured_models[0]
+    # IR-075 (1.1.17): routing no longer invents a size for models with an
+    # UNKNOWN parameter count — 1.1.16 treated the default's unknown
+    # params_b as 10**9 (huge), so ANY model with a known count was
+    # "smaller" and grabbed classification traffic on an unsupported
+    # assumption. Size-based routing applies only when BOTH counts are
+    # known positive numbers.
+    default_params = default.get("params_b")
     smaller = None
-    for m in configured_models:
-        if m.get("params_b") and m.get("params_b") < (default.get("params_b") or 10**9):
-            if smaller is None or m["params_b"] < smaller.get("params_b", 10**9):
-                smaller = m
+    if isinstance(default_params, (int, float)) and default_params > 0:
+        for m in configured_models:
+            mp = m.get("params_b")
+            if isinstance(mp, (int, float)) and mp > 0 and \
+                    mp < default_params:
+                if smaller is None or mp < smaller[0]:
+                    smaller = (mp, m)
     classification = task in {"classification", "examination_ack",
                               "evidence_request", "retrieval"}
     if classification and smaller is not None:
-        return {"model": smaller.get("model"),
-                "reason": f"classification task routed to the configured smaller model {smaller.get('model')!r}"}
+        return {"model": smaller[1].get("model"),
+                "reason": ("classification task routed to the configured "
+                           f"smaller model {smaller[1].get('model')!r} "
+                           f"({smaller[0]}B < {default_params}B)")}
+
     return {"model": default.get("model"),
             "reason": "reasoning task uses the configured default model"}
 
@@ -353,8 +455,11 @@ def agent_contribution(db, job_id: int) -> dict:
             entry["completion_tokens"] += r["completion_tokens"] or 0
             if r["started_at"] and r["finished_at"]:
                 entry["runtime_sec"] += max(0.0, r["finished_at"] - r["started_at"])
-    except Exception:
-        pass
+    except Exception as exc:
+        # IR-073 (1.1.17): a contribution-database failure used to silently
+        # produce EMPTY results indistinguishable from "no contributions".
+        out["error"] = f"contribution query failed: {type(exc).__name__}: {exc}"
+        log.warning("agent_contribution: %s", out["error"])
     try:
         rows = db.query("SELECT origin_agent, origin_tool, status, merged_count, "
                         "title FROM findings WHERE job_id = ?", (job_id,))
@@ -368,8 +473,13 @@ def agent_contribution(db, job_id: int) -> dict:
             entry["merged"] += r["merged_count"] or 0
             if r["status"] == "verified_defect":
                 entry["verified"] += 1
-            if r["status"] in ("disputed_finding", "inconclusive"):
+            # IR-071 (1.1.17): INCONCLUSIVE is not REFUTED — the verdicts
+            # are distinct outcomes and 1.1.16 counted inconclusive as
+            # refuted, inflating refutation metrics.
+            if r["status"] == "disputed_finding":
                 entry["refuted"] += 1
+            elif r["status"] == "inconclusive":
+                entry["inconclusive"] = entry.get("inconclusive", 0) + 1
     except Exception:
         pass
     return out

@@ -218,8 +218,14 @@ class TestLiveInferenceQualification:
         from coderaven.ai.manager import ProviderManager
 
         fixture = _FakeOllama()
+        old_providers = None
         try:
             cfg = ctx.config
+            # 1.1.11: the session-scoped config must be restored — the
+            # un-restored replacement leaked "qual-live" into every later
+            # suite (E2E qualification resolved the default provider to a
+            # dead Ollama endpoint and its AI stage refused)
+            old_providers = ctx.config.providers
             cfg.providers = [AIProviderConfig(
                 name="qual-live", type="ollama", base_url=fixture.endpoint,
                 default_model="qual-model", enabled=True)]
@@ -256,6 +262,8 @@ class TestLiveInferenceQualification:
             assert len(fixture.chat_requests) == 1
         finally:
             fixture.close()
+            if old_providers is not None:
+                ctx.config.providers = old_providers
 
 
 # --------------------------------------------------------------------- CR-091

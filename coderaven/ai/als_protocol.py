@@ -10,7 +10,6 @@ own claims.
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from coderaven.ai.structured import extract_json_block, parse_structured

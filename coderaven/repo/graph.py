@@ -80,6 +80,10 @@ class GraphBuilder:
         """Build/refresh graph edges. Files with an existing up-to-date
         extraction are reused (content-hash keyed); changed files are
         re-extracted. Returns accounting: {edges, files_scanned, files_reused}."""
+        with self.db.transaction():
+            return self._build(snapshot_id, root, files, force=force)
+
+    def _build(self, snapshot_id, root, files, *, force):
         manifest = {}
         try:
             snap = self.db.query_one("SELECT manifest_hash FROM snapshots WHERE id = ?",
@@ -161,23 +165,17 @@ class GraphBuilder:
             return None
 
     def _save_state(self, snapshot_id: int, accounting: dict) -> None:
-        try:
-            self.db.execute(
-                "INSERT OR REPLACE INTO graph_state (snapshot_id, graph_version, "
-                "state_json, updated_at) VALUES (?, ?, ?, ?)",
-                (snapshot_id, GRAPH_VERSION, json.dumps(accounting), time.time()))
-        except Exception:
-            pass
+        self.db.execute(
+            "INSERT OR REPLACE INTO graph_state (snapshot_id, graph_version, "
+            "state_json, updated_at) VALUES (?, ?, ?, ?)",
+            (snapshot_id, GRAPH_VERSION, json.dumps(accounting), time.time()))
 
     def _mark_file(self, snapshot_id: int, path: str, content_hash: str,
                    edge_count: int) -> None:
-        try:
-            self.db.execute(
-                "INSERT OR REPLACE INTO graph_file_state (snapshot_id, path, "
-                "content_hash, edge_count, extracted_at) VALUES (?, ?, ?, ?, ?)",
-                (snapshot_id, path, content_hash, edge_count, time.time()))
-        except Exception:
-            pass
+        self.db.execute(
+            "INSERT OR REPLACE INTO graph_file_state (snapshot_id, path, "
+            "content_hash, edge_count, extracted_at) VALUES (?, ?, ?, ?, ?)",
+            (snapshot_id, path, content_hash, edge_count, time.time()))
 
     def _symbol_index(self, snapshot_id: int) -> dict[str, list[dict]]:
         """name -> [{path, kind, name, qualified_name, line_start}]"""

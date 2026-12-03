@@ -17,6 +17,7 @@ import json
 import re
 from difflib import SequenceMatcher
 
+from coderaven.repo.languages import physical_lines
 from coderaven.analyzers.base import Finding
 
 # CR-042/050: ONE authoritative status vocabulary and transition model,
@@ -218,12 +219,49 @@ def finding_row(finding: Finding) -> dict:
 
 
 def dedup_key(finding: Finding) -> str:
-    """Content-based dedup key: category + path + line bucket + title shape."""
-    path = (finding.file_path or "").lower()
-    line_bucket = (finding.line_start or 0) // 5
+    """Content-based dedup key: category + case-preserving canonical path +
+    EXACT line + title shape.
+
+    IR-056 (1.1.17): the 5-line bucket merged DISTINCT defects that merely
+    sat in the same window. IR-057: lowercasing the path gave
+    case-SENSITIVE source files (Linux) a shared identity. IR-059: the key
+    now uses the canonical path (separators + ./ normalization) so the
+    same file under two spellings deduplicates consistently."""
+    from coderaven.audit.fingerprint import canonical_path
+    path = canonical_path(finding.file_path or "")
+    line_exact = int(finding.line_start or 0)
     title_sig = re.sub(r"[^a-z0-9]+", " ", (finding.title or "").lower())[:120]
-    payload = f"{finding.category or ''}|{path}|{line_bucket}|{title_sig}"
+    payload = f"{finding.category or ''}|{path}|{line_exact}|{title_sig}"
     return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()  # non-crypto fingerprint
+
+
+def validate_finding_coordinates(finding: dict) -> str | None:
+    """IR-058 (1.1.17): reject INVALID finding coordinates.
+
+    Returns a problem note when the coordinates are unusable — fractional
+    line numbers, reversed ranges, or non-positive starts. The engine
+    marks such findings location_valid=0 instead of silently accepting
+    them (downstream consumers must not ground evidence in coordinates
+    that cannot exist)."""
+    try:
+        ls = finding.get("line_start")
+        le = finding.get("line_end", ls)
+        if isinstance(ls, bool) or isinstance(le, bool):
+            return "boolean line coordinate"
+        if ls is None:
+            return "missing line_start"
+        if isinstance(ls, float) and not ls.is_integer():
+            return f"fractional line_start {ls!r}"
+        if isinstance(le, float) and not le.is_integer():
+            return f"fractional line_end {le!r}"
+        ls_i, le_i = int(ls), int(ls if le is None else le)
+        if ls_i < 1:
+            return f"non-positive line_start {ls_i}"
+        if le_i < ls_i:
+            return f"reversed range {ls_i}..{le_i}"
+        return None
+    except (TypeError, ValueError, OverflowError) as exc:
+        return f"non-numeric coordinates: {exc}"
 
 
 def similar(a: str, b: str, threshold: float = 0.82) -> bool:
@@ -245,7 +283,12 @@ def merge_duplicate(existing: dict, incoming: Finding) -> bool:
     if existing.get("dedup_key") and incoming.dedup_key:
         if existing["dedup_key"] == incoming.dedup_key:
             return True
-    if (existing.get("file_path") or "") != (incoming.file_path or ""):
+    from coderaven.audit.fingerprint import canonical_path
+    if canonical_path(existing.get("file_path") or "") != \
+            canonical_path(incoming.file_path or ""):
+        # IR-057/IR-059 (1.1.17): canonical (case-PRESERVING) comparison —
+        # 1.1.16 compared raw spellings (./a.py vs a.py) and 1.1.15
+        # lowercased (merging distinct files on case-insensitive match)
         return False
     existing_cat = (existing.get("category") or "").strip().lower()
     incoming_cat = (incoming.category or "").strip().lower()
@@ -284,7 +327,10 @@ def validate_location(finding: dict, snapshot_files: set[str], snapshot_root=Non
     line_start = finding.get("line_start")
     if line_start is not None:
         try:
+            if problem := validate_finding_coordinates(finding):
+                return problem
             line_start = int(line_start)
+            line_end = int(finding.get("line_end") or line_start)
         except (TypeError, ValueError):
             return f"line_start {line_start!r} is not an integer"
         if line_start < 1:
@@ -294,9 +340,10 @@ def validate_location(finding: dict, snapshot_files: set[str], snapshot_root=Non
                 from coderaven.core.security import contained_path
 
                 full = contained_path(snapshot_root, norm)
-                line_count = full.read_text(encoding="utf-8", errors="replace").count("\n") + 1
-                if line_start > line_count:
-                    return f"line_start {line_start} beyond end of file ({line_count} lines)"
+                with full.open(encoding="utf-8", errors="replace") as stream:
+                    line_count = sum(1 for _ in stream)
+                if line_end > line_count:
+                    return f"line {line_end} beyond end of file ({line_count} lines)"
             except (OSError, ValueError):
                 return f"file {norm} unreadable in snapshot"
     return None
@@ -307,7 +354,7 @@ def excerpt(source: str, line_start: int | None, line_end: int | None,
     """Extract code evidence with line numbers."""
     if not line_start:
         return (source[:max_chars] if source else "")
-    lines = source.splitlines()
+    lines = physical_lines(source)
     start = max(0, int(line_start) - 1 - context)
     end = min(len(lines), (line_end or line_start) + context)
     chosen = lines[start:end]

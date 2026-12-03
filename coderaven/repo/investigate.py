@@ -22,6 +22,8 @@ Security and honesty boundaries (non-negotiable):
 from __future__ import annotations
 
 import logging
+
+from pathlib import Path
 import time
 from dataclasses import dataclass, field
 
@@ -118,8 +120,17 @@ class InvestigationInterface:
             self.requests_used += 1
             try:
                 results, error = self._dispatch(req)
-                chars = sum(len(str(r.get("content", ""))) for r in results)
-                self.chars_delivered += chars
+                for result in results:
+                    content = result.get("content")
+                    if content is None:
+                        continue
+                    remaining = max(0, self.token_budget * 4 - self.chars_delivered)
+                    if len(content) > remaining:
+                        result.update(content=content[:remaining], complete=False,
+                                      truncated=True)
+                        if "end_line" in result:
+                            result["end_line"] = None
+                    self.chars_delivered += len(result["content"])
                 outcomes.append(InvestigationOutcome(req, ok=error is None,
                                                      results=results,
                                                      error=error))
@@ -183,13 +194,54 @@ class InvestigationInterface:
             return self._inspect_dependencies(req)
         return [], f"operation {op} refused"
 
-    def _file_ctx(self, path: str) -> tuple[str, int]:
+    def _file_ctx(self, path: str) -> tuple[str, int, bool]:
+        """(visible window, TRUE total line count, read_was_truncated).
+
+        The visible window bounds prompt assembly, but callers MUST use the
+        true total and the truncation flag for the ``complete`` verdict — a
+        capped read is never reported as a complete inspection (CA-Q5)."""
         try:
-            content = self.snap.file_content(self.snapshot_id, path,
-                                             max_bytes=MAX_RESULT_CHARS * 2)
-            return content, content.count("\n") + 1
+            # IR-042 (1.1.17): the visible window is BOUNDED — read only
+            # that many bytes from the snapshot file instead of loading the
+            # entire file and slicing (large repositories allocated every
+            # file in full for a bounded inspection). The TRUE total line
+            # count still needs the whole content, so it is counted with a
+            # chunked byte scan that never holds the full string.
+            limit = MAX_RESULT_CHARS * 2
+            root = Path(self.snap.snapshot_dir(self.snapshot_id)) if hasattr(
+                self.snap, "snapshot_dir") else None
+            visible = None
+            if root is not None:
+                f = root / path
+                if f.is_file():
+                    with open(f, "rb") as fh:
+                        raw = fh.read(limit + 1)
+                    visible = raw[:limit].decode("utf-8", errors="replace")
+            if visible is None:
+                visible = self.snap.file_content(self.snapshot_id, path)[:limit]
+            # TRUE line count via a streaming byte scan (bounded memory)
+            total = 0
+            last_byte = 0x0A
+            fpath = root / path if root is not None else None
+            if fpath is not None and fpath.is_file():
+                with open(fpath, "rb") as fh:
+                    while True:
+                        chunk = fh.read(1 << 20)
+                        if not chunk:
+                            break
+                        total += chunk.count(b"\n")
+                        last_byte = chunk[-1]
+            else:
+                content = self.snap.file_content(self.snapshot_id, path)
+                total = content.count("\n")
+                last_byte = ord(content[-1]) if content else 0x0A
+            if last_byte != 0x0A:
+                total += 1  # trailing newline terminates the last line
+            truncated = (fpath is not None and fpath.is_file()
+                         and fpath.stat().st_size > limit)
+            return visible or "", total, truncated
         except Exception:
-            return "", 0
+            return "", 0, True
 
     def _find_symbol(self, req: InvestigationRequest) -> tuple[list[dict], str | None]:
         rows = self.db.query(
@@ -213,20 +265,34 @@ class InvestigationInterface:
     def _read_range(self, req: InvestigationRequest) -> tuple[list[dict], str | None]:
         if not req.path:
             return [], "read_range requires a validated snapshot path"
-        content, total = self._file_ctx(req.path)
-        if not content:
-            return [], f"file {req.path!r} not readable in snapshot"
         start = max(1, req.start_line or 1)
-        end = min(total, req.end_line or start + 60)
-        if end < start:
+        requested_end = req.end_line or start + 60
+        if requested_end < start:
             return [], "end_line before start_line"
-        lines = content.splitlines()[start - 1:end]
-        numbered = [f"{start + i:>5}| {ln}" for i, ln in enumerate(lines)]
-        text = "\n".join(numbered)[:MAX_RESULT_CHARS]
-        return [{"path": req.path, "start_line": start, "end_line": end,
-                 "total_lines": total,
-                 "complete": end >= total and start == 1,
-                 "content": text}], None
+        total = 0
+        parts = []
+        used = 0
+        clipped = False
+        last = None
+        for total, line in enumerate(self.snap.iter_file_lines(self.snapshot_id, req.path), 1):
+            if total < start or total > requested_end or clipped:
+                continue
+            numbered = f"{total:>5}| {line.rstrip(chr(13) + chr(10))}"
+            increment = len(numbered) + bool(parts)
+            if used + increment > MAX_RESULT_CHARS:
+                clipped = True
+                continue
+            used += increment
+            parts.append(numbered)
+            last = total
+        if not total:
+            return [{"path": req.path, "content": "", "total_lines": 0, "empty": True}], None
+        if start > total:
+            return [], "requested range begins after the end of the source"
+        return [{"path": req.path, "start_line": start if parts else None,
+                 "end_line": last, "total_lines": total, "truncated": clipped,
+                 "complete": start == 1 and last == total and not clipped,
+                 "content": "\n".join(parts)}], None
 
     def _search_text(self, req: InvestigationRequest) -> tuple[list[dict], str | None]:
         needle = req.target[:120]
@@ -237,7 +303,12 @@ class InvestigationInterface:
         for r in rows:
             if len(hits) >= MAX_RESULTS_PER_OP:
                 break
-            content, _total = self._file_ctx(r["path"])
+            try:
+                # CA-Q5: scan the FULL file — a capped window silently
+                # misses matches beyond the cap (evidence gaps)
+                content = self.snap.file_content(self.snapshot_id, r["path"])
+            except Exception:  # noqa: S112 - unreadable files simply yield no matches
+                continue
             if not content:
                 continue
             low = content.lower()
@@ -285,7 +356,7 @@ class InvestigationInterface:
             "AND excluded = 0 LIMIT ?", (self.snapshot_id, MAX_RESULTS_PER_OP))
         out = []
         for r in rows:
-            content, _t = self._file_ctx(r["path"])
+            content, _t, _trunc = self._file_ctx(r["path"])
             if content:
                 out.append({"path": r["path"], "content": content[:2500]})
         return out, None

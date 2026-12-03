@@ -1,0 +1,13 @@
+{
+  "generator": "scripts/gen_regression_report.py",
+  "source_artifact": "/tmp/junit1111.xml",
+  "command": "python -m pytest tests/ --tb=short -q --junitxml=/tmp/junit1111.xml",
+  "collected": 906,
+  "passed": 888,
+  "failed": 8,
+  "errors": 0,
+  "skipped": 10,
+  "expected_failures": 0,
+  "duration_seconds": 205.7,
+  "invariant_ok": true
+}

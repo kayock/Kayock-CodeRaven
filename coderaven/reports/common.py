@@ -1,8 +1,19 @@
 """Report data assembly shared by every export format."""
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import os
+import re
+import time
+from contextlib import ExitStack, contextmanager
+from shutil import rmtree
+from tempfile import mkdtemp
+from uuid import uuid4
 from pathlib import Path
+
+from coderaven.core.file_lock import file_lease
 
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 
@@ -67,6 +78,42 @@ def assemble_report(db, job_id: int) -> dict | None:
     }
 
 
+@contextmanager
+def _report_scratch(db, out_dir):
+    with ExitStack() as lease:
+        with db.transaction():
+            scratch = Path(mkdtemp(prefix=".report-", dir=out_dir))
+            lease.enter_context(file_lease(scratch / ".lease"))
+        try:
+            yield scratch
+        finally:
+            with db.transaction():
+                lease.close()
+                rmtree(scratch)
+
+
+def recover_report_files(db, out_dir: Path) -> int:
+    """Remove unpublished managed artifacts while excluding active writers."""
+    removed = 0
+    with db.transaction():
+        registered = {Path(row["path"]).resolve() for row in db.query("SELECT path FROM reports")}
+        for scratch in out_dir.glob(".report-*"):
+            if (not re.fullmatch(r"\.report-[a-z0-9_]{8}", scratch.name)
+                    or not scratch.is_dir() or scratch.is_symlink()
+                    or any(path.is_relative_to(scratch.resolve()) for path in registered)):
+                continue
+            with file_lease(scratch / ".lease", blocking=False) as idle:
+                pass
+            if idle:
+                rmtree(scratch)
+        for path in out_dir.glob("audit-report.*"):
+            if (re.fullmatch(r"audit-report\.[0-9a-f]{32}\.(?:md|html|json|csv|sarif|pdf)", path.name)
+                    and path.is_file() and path.resolve() not in registered):
+                path.unlink()
+                removed += 1
+    return removed
+
+
 def write_report_files(db, job_id: int, report_dir: str) -> list[dict]:
     """Generate every supported format for one audit; returns metadata rows."""
     from coderaven.reports.builders import (
@@ -83,22 +130,33 @@ def write_report_files(db, job_id: int, report_dir: str) -> list[dict]:
         raise ValueError(f"job {job_id} not found")
     out_dir = Path(report_dir) / f"audit-{job_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    recover_report_files(db, out_dir)
     made = []
     for name, fn in (
         ("markdown", export_markdown), ("html", export_html), ("json", export_json),
         ("csv", export_csv), ("sarif", export_sarif), ("pdf", export_pdf),
     ):
+        fmt = name if name != "markdown" else "md"
+        # A unique final name never replaces an earlier export. The writer
+        # only sees a private temporary pathname on the same filesystem.
+        final = out_dir / f"audit-report.{uuid4().hex}.{fmt}"
+        published = False
         try:
-            path = fn(data, out_dir / f"audit-report.{name if name != 'markdown' else 'md'}")
-            import hashlib
-
-            sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-            rid = db.insert("reports", {"job_id": job_id, "format": name, "path": str(path),
-                                        "sha256": sha, "created_at": __import__("time").time()})
-            made.append({"id": rid, "format": name, "path": str(path)})
+            with _report_scratch(db, out_dir) as scratch:
+                pending = scratch / final.name
+                fn(data, pending)
+                with pending.open("rb") as stream:
+                    sha = hashlib.file_digest(stream, "sha256").hexdigest()
+                    os.fsync(stream.fileno())
+                with db.transaction():
+                    os.replace(pending, final)
+                    published = True
+                    rid = db.insert("reports", {"job_id": job_id, "format": name, "path": str(final),
+                                                "sha256": sha, "created_at": time.time()})
+            made.append({"id": rid, "format": name, "path": str(final)})
         except Exception as exc:
-            import logging
-
+            if published:
+                final.unlink(missing_ok=True)
             logging.getLogger("coderaven.reports").exception(
                 "report export %s failed for job %s", name, job_id)
             made.append({"format": name, "path": None, "error": f"{type(exc).__name__}: {exc}"})

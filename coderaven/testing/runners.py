@@ -20,6 +20,7 @@ import re
 import sys
 import shutil
 import time
+from tempfile import mkdtemp
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,36 +127,61 @@ def classify_outcome(result: TestRunResult, stderr_tail: str = "") -> str:
     return OUTCOME_COLLECTION_ERROR
 
 
-def detect_frameworks(root: Path) -> list[str]:
-    """Detect runnable frameworks from manifests present in the tree."""
+_PLAYWRIGHT_CONFIG = re.compile(r"playwright\.config\.(?:js|ts|mjs|mts|cjs|cts)$")
+
+
+def repository_test_files(root: Path):
+    for cwd, dirs, files in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name not in {
+            ".git", "node_modules", "venv", ".venv", "__pycache__",
+        })
+        for filename in files:
+            yield (Path(cwd) / filename).relative_to(root).as_posix()
+
+
+def playwright_configs(paths):
+    return sorted((path for path in paths if _PLAYWRIGHT_CONFIG.fullmatch(path.rsplit("/", 1)[-1])
+                   and not {"node_modules", ".git", ".venv", "venv"}.intersection(path.split("/")[:-1])),
+                  key=lambda path: (path.count("/"), path))
+
+
+def frameworks_for_files(paths, read_file) -> list[str]:
+    """Shared runner and qualification inventory contract."""
+    paths = set(paths)
+    filenames = {path.rsplit("/", 1)[-1] for path in paths}
+    prefix_test = any(name.startswith("test_") and name.endswith(".py") for name in filenames)
     out = []
-    if (root / "pytest.ini").exists() or (root / "pyproject.toml").exists() or \
-            any(root.glob("**/test_*.py")) or any(root.glob("**/*_test.py")):
+    if prefix_test or any(name.endswith("_test.py") for name in filenames) or paths & {
+        "pytest.ini", "pyproject.toml",
+    }:
         out.append("pytest")
-    if (root / "setup.py").exists() or any(root.glob("**/test_*.py")):
+    if prefix_test or "setup.py" in paths:
         out.append("unittest")
-    package_json = root / "package.json"
-    if package_json.exists():
+    deps = ""
+    scripts = {}
+    if "package.json" in paths:
         try:
-            data = json.loads(package_json.read_text(encoding="utf-8", errors="replace"))
-            scripts = data.get("scripts", {}) or {}
-            deps = json.dumps(data.get("devDependencies", {})) + json.dumps(data.get("dependencies", {}))
-            if "test" in scripts and "vitest" in deps:
-                out.append("vitest")
-            if "test" in scripts and "jest" in deps:
-                out.append("jest")
-            if "playwright" in deps or (root / "playwright.config.ts").exists() or \
-                    (root / "playwright.config.js").exists():
-                out.append("playwright")
+            pkg = json.loads(read_file("package.json"))
+            if isinstance(pkg, dict):
+                scripts = pkg.get("scripts") or {}
+                deps = json.dumps(pkg.get("devDependencies", {})) + json.dumps(pkg.get("dependencies", {}))
         except (ValueError, OSError):
             pass
-    seen: set[str] = set()
-    ordered = []
-    for fw in out:
-        if fw not in seen:
-            seen.add(fw)
-            ordered.append(fw)
-    return ordered
+    for framework in ("vitest", "jest"):
+        if isinstance(scripts, dict) and "test" in scripts and framework in deps:
+            out.append(framework)
+    if "playwright" in deps or playwright_configs(paths):
+        out.append("playwright")
+    return out
+
+
+def detect_frameworks(root: Path) -> list[str]:
+    """Detect runnable frameworks from manifests present in the tree."""
+    def read_file(path):
+        with (root / path).open(encoding="utf-8", errors="replace") as stream:
+            return stream.read(20_000)
+
+    return frameworks_for_files(repository_test_files(root), read_file)
 
 
 def classify_tier(path: str, framework: str) -> str:
@@ -236,10 +262,13 @@ class TestRunner:
             return [TestRunResult(framework="(none)", tier="unit", command="",
                                   exit_code=None, status="skipped",
                                   error=f"snapshot {snapshot_id} not materialized")]
-        run_dir = self.work_dir / f"job-{job_id}-{int(time.time())}"
-        run_dir.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(mkdtemp(prefix=f"job-{job_id}-", dir=self.work_dir))
         copy_dir = run_dir / "worktree"
-        _shutil.copytree(source, copy_dir, symlinks=False)
+        try:
+            _shutil.copytree(source, copy_dir, symlinks=False)
+        except BaseException:
+            _shutil.rmtree(run_dir, ignore_errors=True)
+            raise
         results = []
         frameworks = detect_frameworks(copy_dir)
         for framework in frameworks:
@@ -367,12 +396,19 @@ class TestRunner:
 
     def _run_playwright(self, root: Path, run_dir: Path, allow_network: bool,
                         token=None) -> TestRunResult:
-        if not (root / "node_modules").exists():
+        configs = playwright_configs(repository_test_files(root))
+        config = root / configs[0] if configs else None
+        cwd = root
+        if config is not None and (config.parent / "node_modules").is_dir():
+            cwd = config.parent
+        if not (cwd / "node_modules").is_dir():
             return TestRunResult(
                 framework="playwright", tier="e2e", command="", exit_code=None,
                 status="skipped", error="node_modules not present; playwright requires installed browsers")
-        res = run_sandboxed(["npx", "--no-install", "playwright", "test", "--reporter=list"],
-                            root, timeout=self.cfg.timeout,
+        args = ["npx", "--no-install", "playwright", "test", "--reporter=list"]
+        if config is not None:
+            args.extend(["--config", config.relative_to(cwd).as_posix()])
+        res = run_sandboxed(args, cwd, timeout=self.cfg.timeout,
                             memory_mb=self.cfg.memory_limit_mb, cpu_seconds=self.cfg.cpu_seconds,
                             mode=self.cfg.sandbox, allow_network=allow_network,
                             allow_weak=getattr(self.cfg, "allow_weak_sandbox", False),
@@ -482,10 +518,13 @@ class TestRunner:
             result.plan_id = plan_id
             result.run_row_id = self.persist(job_id, result)
             return result
-        run_dir = self.work_dir / f"job-{job_id}-repro-{int(time.time() * 1000)}"
-        run_dir.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(mkdtemp(prefix=f"job-{job_id}-repro-", dir=self.work_dir))
         copy_dir = run_dir / "worktree"
-        shutil.copytree(source, copy_dir, symlinks=False)
+        try:
+            shutil.copytree(source, copy_dir, symlinks=False)
+        except BaseException:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
         # CR-077: record the execution START identity before any work
         started_at = time.time()
         if token is not None and token.cancelled:

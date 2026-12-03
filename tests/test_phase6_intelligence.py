@@ -54,7 +54,8 @@ def graph_repo(tmp_path):
 def _snapshot(ctx, repo_id, path):
     from coderaven.repo import ingest
 
-    local = ingest.ingest_local(str(path), None, "graph-sample") if False else path
+    # dead call removed (CR-141): snapshot creation happens below via
+    # ctx.snapshots.create; ingest_local was disabled and never used
     return ctx.snapshots.create(repo_id, label="graph-test")
 
 

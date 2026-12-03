@@ -115,7 +115,10 @@ def test_ollama_latest_tag_matches_bare_model_name():
 def test_overlay_applies_specialist_when_job_uses_default():
     pcfg = _pcfg()
     manager = SimpleNamespace(
-        config=SimpleNamespace(providers=[pcfg]),
+        # CA-Q7: routing is gated on audit.adaptive_routing — enable it here
+        # because this test exercises routing when the feature is ON
+        config=SimpleNamespace(providers=[pcfg],
+                               audit=SimpleNamespace(adaptive_routing=True)),
         default_provider_name=lambda: pcfg.name,
     )
     out = overlay_specialist_model(

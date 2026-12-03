@@ -245,35 +245,42 @@ class TestEvidenceStandard:
 
 # --------------------------------------------------------------------- CR-029
 class TestRunnerPolicy:
-    def _eval(self, ctx, sample_repo, runs, **kw):
+    def _eval(self, ctx, sample_repo, runs, snapshot_id=None, **kw):
         import time as t
 
         from coderaven.audit.qualification import ReleaseQualification
 
+        sid = snapshot_id or sample_repo["snapshot_id"]
         job_id = ctx.db.insert("jobs", {
-            "repo_id": sample_repo["repo_id"], "snapshot_id": sample_repo["snapshot_id"],
+            "repo_id": sample_repo["repo_id"], "snapshot_id": sid,
             "mode": "release_qualification", "status": "queued", "config_json": "{}",
             "checkpoint_json": "{}", "created_at": t.time()})
         return ReleaseQualification(ctx.db, ctx.snapshots).evaluate(
-            sample_repo["snapshot_id"], job_id, {"status": "completed", "runs": runs},
+            sid, job_id, {"status": "completed", "runs": runs},
             **kw)
 
     def test_unavailable_mandatory_runner_not_concealed(self, ctx, sample_repo):
         """1.0.1 DEFECT: an unavailable runner was a non-failure if another
         runner passed. Detected frameworks are mandatory."""
-        # give the snapshot a pyproject.toml so pytest is detected → mandatory
-        (ctx.snapshots.snapshot_dir(sample_repo["snapshot_id"]) / "pyproject.toml").write_text(
+        # 1.1.13: the pyproject.toml probe lives in a PRIVATE snapshot
+        # (the session sample snapshot is integrity-gated shared evidence);
+        # the evaluation below runs against that private snapshot.
+        from tests.conftest import private_source_copy
+
+        priv_rid, priv_path = private_source_copy(ctx, sample_repo)
+        (priv_path / "pyproject.toml").write_text(
             '[project]\nname = "sample"\n', encoding="utf-8")
+        priv_sid = ctx.snapshots.create(priv_rid, label="inventory")
         try:
             res = self._eval(ctx, sample_repo, [
                 {"framework": "pytest", "status": "skipped", "exit_code": None,
                  "outcome": "runner_unavailable", "error": "sandbox refused"},
                 {"framework": "jest", "status": "completed", "exit_code": 0,
                  "total": 5, "passed": 5, "failed": 0, "skipped": 0, "outcome": "passed"},
-            ])
+            ], snapshot_id=priv_sid)
             assert res["verdict"] == "not_qualified"
         finally:
-            (ctx.snapshots.snapshot_dir(sample_repo["snapshot_id"]) / "pyproject.toml").unlink()
+            pass  # private snapshot — no shared state to restore
 
     def test_unknown_outcome_rejected(self, ctx, sample_repo):
         res = self._eval(ctx, sample_repo, [

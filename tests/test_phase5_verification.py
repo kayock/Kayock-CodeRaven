@@ -53,6 +53,7 @@ class TestInvestigationPack:
         row = ctx.db.query_one("SELECT * FROM findings WHERE id = ?", (fid,))
         pack = build_investigation_pack(ctx.snapshots, ctx.db,
                                         sample_repo["snapshot_id"], dict(row))
+        pack.render()
         assert pack.delivered_chars > 0
         titles = [s["title"] for s in pack.sections]
         assert any("Affected source" in t for t in titles)

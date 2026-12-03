@@ -1,666 +1,265 @@
-# Changelog
-
-## 1.1.5 — remaining experimental-integrity repairs
-
-Station qualification of 1.1.4 confirmed three remaining defects in the
-existing production architecture. No new features or alternative
-qualification implementations were introduced.
-
-- Behavioral patch regression detection now compares **failing test
-  identities**, not failure counts. A newly failing test cannot be
-  concealed by an unrelated corrected failure.
-- Specialized experiment provenance records model quantization (when the
-  endpoint reports it), the actual review profile, and containment from
-  the testing configuration and oracle executions. Missing required
-  evidence refuses definitive qualification.
-- Experimental configuration comparison uses the **union** of effective
-  configuration keys. A field present in only one record is an
-  unexplained difference and is refused.
-
-## 1.1.4 — final experimental integrity repairs (CR-132…CR-138)
-
-Stabilization release: no new features, agents, algorithms or
-infrastructure. The authoritative qualification architecture from 1.1.3 is
-preserved and hardened.
-
-- CR-132: equivalence now compares the COMPLETE normalized effective
-  experimental configuration — every supported switch (constrained_output,
-  response_mode, merge_strategy, patch_mode, incremental_review,
-  retrieval_context, graph_context, review_profile, verification_mode)
-  with its production default substituted when absent, plus every
-  additional provenance key both records carry. New configuration fields
-  cannot silently bypass enforcement. The reproduced four-trial scenario
-  now rejects the incompatible baseline trial and reports
-  statistically_insufficient with improvement None — never a qualified
-  0.70 baseline mean.
-- CR-133: capability-specific activation contracts (ACTIVATION_CONTRACTS).
-  The arms' OBSERVED execution summaries must establish the experimental
-  difference — baseline arm recorded the capability ZERO times, modified
-  arm actually executed it, strategies/modes differ where applicable.
-  Evidence must be bound to the trial's execution; unrelated-job evidence
-  is rejected. Zero-execution arms, identical behavior and
-  config-only differences refuse the capability comparison; raw
-  measurements stay as labelled diagnostics.
-- CR-134: behavioral repair now requires an EXECUTED before/after
-  behavioral oracle through the production sandbox (run_sandboxed), with
-  honest outcome classification and the applied containment tier recorded
-  per execution. Source-text disappearance, evidence removal, diffs, hash
-  identity, application success or syntax validity NEVER establish
-  repair. Cosmetic renames keep the oracle failing; deletions break
-  collection; regressions are detected by failure-count comparison; cases
-  without an oracle stay explicitly unresolved.
-- CR-135: the evaluator-private patch engine (_apply_patch_text /
-  str.replace) is REMOVED. The evaluation path exercises the PRODUCTION
-  RepairEngine workflow: propose (structured validation + integrity hash)
-  → authorized apply (integrity revalidation, disposable staging,
-  git-apply with result checking) → syntax check → behavioral oracle.
-  Ambiguous anchors are refused by the production snapshot validation;
-  the original repository is never modified.
-- CR-136: complete specialized measurement contracts — patch/incremental
-  trials carry the immutable manifest identity, experiment type,
-  completed-case identities, effective configuration, corpus content
-  hash, repo/snapshot bindings, scorer version, execution tier from
-  trusted records, activation binding, completion status and failure
-  reasons. Execution tier is derived from agent-run records (genuine)
-  or honestly "unknown" — never hardcoded.
-- CR-137: honest execution-tier vocabulary (genuine / protocol_fixture /
-  deterministic_only / mixed / not_applicable / unknown) with
-  normalization of legacy labels; benchmark records derive the tier from
-  execution records (AI track "genuine" only when agent inference records
-  exist for the run's jobs). Unknown tiers never qualify or compare.
-- CR-138: containment observations bind to THIS benchmark run's execution
-  records only (execution_job_ids), with per-analyzer bindings
-  (job/case/status/tier); the unbounded `ORDER BY id DESC LIMIT 200`
-  query is gone. The deterministic track reports its actual in-process
-  tier — never the registry resolution. Concurrent runs and resumed runs
-  cannot see each other's evidence; requested containment without
-  execution stays unknown.
-- Fixed: fixture provider leak in the CR-135 integration tests (the
-  session-scoped manager must be restored after each test — a leaked
-  provider made later benchmark tests execute real AI jobs against the
-  dead fixture endpoint).
-- 1.1.3 test updates: three obsolete evaluator-private patch-engine tests
-  removed with the engine; 1.1.3-era records updated to arm-honest
-  activation evidence and the strict tier semantics; new
-  tests/test_cr132_138.py covers every mandated regression.
-
-## 1.1.3 — experimental integrity and final stabilization
-- New: coderaven/benchmarks/qualification.py — the single authoritative
-  experimental qualification system (manifest, policy, trial, group,
-  experiment, outcome).
-- New: coderaven/audit/sync.py — production-safe synchronous job
-  execution; production no longer imports tests.conftest (CR-130).
-- CR-124: every ablation trial qualified; rejected trials never enter
-  aggregates; statistically_insufficient distinguished from negative
-  results; activation evidence required.
-- CR-125: within-group + between-group validation boundaries; identical
-  arms cannot establish improvements; documented seed variation supported.
-- CR-126: equivalence matrix and all consumers route through the single
-  validator; API guard strips unqualified improvements.
-- CR-127: observed containment from execution records (migration 35);
-  requested/observed/refused/failed/nonapplicable separated; fixture never
-  labelled kernel enforcement.
-- CR-128: manifest-driven patch evaluation with disposable application,
-  behavioral validation and regression assessment; original repos never
-  modified; patch hash = identity only.
-- CR-129: experiment-specific measurement contracts (detection / patch /
-  incremental); undefined metrics stay undefined.
-- CR-131: normalized retrieval switches; disabled switches can no longer
-  be recorded as enabled; requested vs executed recorded separately.
-- Fixed: 1.1.2 archive omitted corpus fixture sources (restored).
-- Fixed: `coderaven/__init__.py` still declared `__version__ = "1.0.10"`
-  while VERSION said 1.1.3 — caught by the package-readiness gate (health
-  endpoint reported the stale version); now consistent.
-- Fixed: test-isolation defect in single-run order (lifespan-entering
-  tests left the global context closed; bare-TestClient API tests then
-  served a stale connection) — the affected tests drive the real lifespan.
-- Lint baseline: intentionally-defective corpus fixtures are exempt from
-  lint mutation (content hashes are benchmark identity).
-- Full regression, single uninterrupted run: 756 collected / 746 passed /
-  10 skipped / 0 failed / 0 error.
-
-## 1.1.2 — benchmark integrity and stabilization
-
-## 1.0.10 — 2026-11-30 (qualification harness + Station operational)
-
-Fixes CR-092…CR-093 from the tenth independent inspection plus operational
-defects confirmed under genuine Bubblewrap 0.11.1 and authorized local
-inference on Ubuntu Station. Cumulative CR-001…093 matrix in
-REPAIR_REPORT_v110.md. No new features or architectural layers.
-
-### Containment qualification (CR-092)
-- Containment probe emits a single final `PROBE-JSON` only AFTER all
-  applicable checks (including analyzer snapshot-write).
-- Validates mandatory keys, actual exit status, and host-side snapshot
-  immutability; cleans all temporary directories; execution-owned analyzer
-  scratch is the writable bind under test.
-- Mandated regression executes the ACTUAL generated probe scripts.
-
-### Inference response validation (CR-093)
-- Live inference requires exact `QUALIFICATION-OK` after trimming
-  surrounding whitespace; preserves model and provider identity checks;
-  incorrect responses FAIL (exit 1) while unreachable endpoints stay
-  PENDING (exit 3). Positive and negative protocol-fixture regressions.
-
-### Station operational repairs
-- Real bwrap operational probe binds `/usr` (and friends); venv prefix
-  RO-bound when under `/home`; per-UID `RLIMIT_NPROC` headroom; providers
-  inherit `BaseProvider`; audit consent fields fail-closed; agent batch
-  uses `to_messages`; trusted LAN honored; verifier uses job provider from
-  `config_json`; Vulture exit 3 → completed; packaging excludes runtime
-  artifacts; dashboard `#/new-audit` camelCase route fix.
-
-### Genuine Station qualification
-- Live inference + strong containment PASSED; deterministic contained
-  benchmark executed (recall 0.40); pause/resume/cancel, large-file,
-  clean-repo FP control, and browser functional QA exercised with real
-  endpoints. Outstanding gates (GitHub writes, optional analyzers,
-  small-model structured-output limits) disclosed honestly.
-
-## 1.0.9 — 2026-11-30 (qualification harness correction)
-
-Fixes CR-090…CR-091 from the ninth independent inspection plus the
-benchmark-reporting clarification; cumulative CR-001…091 matrix in
-REPAIR_REPORT_v109.md. Independent archive verification of 1.0.8 passed
-(all 337 internal source checksum entries correct); the corrected
-packaging workflow is preserved. No new features or architectural layers.
-
-### Live inference qualification (CR-090)
-- scripts/qualification/live_checks.py rewritten against VERIFIED
-  production interfaces: explicitly supplied endpoint/provider/model (no
-  hardcoded endpoint), genuine model discovery + model-existence
-  verification via `verify_endpoint_model()`, the mandatory request
-  identity (`expected_job_key`, CR-060) inside the job-scoped
-  `inference_context`, a real completion through
-  `chat(provider_name, messages, model, ...)`, response VALIDATION before
-  any PASS, and honest reporting of model identity, response, latency and
-  token usage (provider-reported or disclosed estimates) against the
-  configured daily budget. Unavailable infrastructure → PENDING;
-  application errors → FAIL. Context lengths and timeouts preserved; no
-  credentials or paid APIs. MANDATED end-to-end protocol-fixture
-  regression drives the script's actual completion path against a real
-  local Ollama-protocol endpoint (no import/syntax-only check).
-
-### Containment qualification (CR-091)
-- The containment check now exercises the PRODUCTION sandboxes
-  (`run_sandboxed`, `run_analyzer_command(containment="bwrap")`): host
-  sentinel invisible, analyzer snapshot strictly read-only, execution-
-  owned scratch writable, network restriction probed with a controlled
-  LOCAL connection (no `ip` dependency), timeout process-group cleanup
-  verified through production kill metadata, actual containment tier
-  reported. FAIL CLOSED: missing binary or test stub → PENDING; weak
-  containment or host execution never claims strong containment passed.
-  Command construction and classification are fixture-tested; actual
-  kernel enforcement stays PENDING until genuinely exercised.
-
-### Benchmark reporting clarification
-- The historical 0.4 deterministic recall is documented as a HISTORICAL
-  measurement (pre-containment), not a validated measurement of 1.0.8 or
-  1.0.9 under strong containment; the current contained benchmark is
-  UNVERIFIED until executed successfully; unavailable analyzers are
-  distinguished from executed-but-missed (corrected in the report
-  generator so every regenerated benchmark report carries it).
-
-## 1.0.8 — 2026-11-30 (final stabilization + live qualification preparation)
-
-Fixes CR-085…CR-089 from the eighth independent inspection; cumulative
-CR-001…089 matrix in REPAIR_REPORT_v108.md. No new features, agents,
-evidence categories or architectural layers.
-
-### Verified packaging (CR-085)
-- The 1.0.7 release shipped a STALE SHA256SUMS.sources (23 checksum
-  failures on clean extraction). The mandated ordered flow is now
-  executable code (`scripts/package_release.py`): manifest after content
-  finalization, manifest/runtime artifacts excluded, archive built, fresh
-  extraction, ZERO `sha256sum -c` failures required, outer checksum
-  computed only after verification — regression-tested against the
-  stale-manifest failure mode and EXECUTED for this release.
-
-### Analyzer containment (CR-086)
-- Consent and containment are separate, both enforced: every external
-  analyzer execution (audits, probes, benchmarks, trusted-harness) runs
-  under the bwrap strong tier (snapshot READ-ONLY, tmpfs scratch, network
-  denied unless the analyzer's external-network consent authorized it,
-  scrubbed env) or the explicitly-authorized weak unshare tier;
-  repository-code executors always demand strong isolation; no containment
-  → FAIL CLOSED (honest refusal, no unrestricted fallback). The enforced
-  tier is recorded on every analyzer result; native in-process inspection
-  is unaffected.
-
-### Snapshot immutability (CR-087)
-- Analyzer reports go to execution-owned directories OUTSIDE the immutable
-  snapshot (gitleaks' in-repo `.coderaven-gitleaks.json` write+delete is
-  gone); the registry fingerprints the snapshot before/after every
-  external-analyzer batch and invalidates any batch that modified it.
-
-### Analyzer output contracts (CR-088)
-- `completed` requires a contract-valid exit code AND valid structured
-  output for all 11 external analyzers; malformed/missing/truncated
-  output is `failed` with an accurate error — never a fake clean result;
-  tool-reported scan errors surfaced; failed analyzers are inconclusive in
-  evidence verification.
-
-### Live qualification executability (CR-089)
-- LIVE_QUALIFICATION.md now names only source-verified symbols and routes
-  (regression-enforced): ProviderManager(config, db, events), AIProviderConfig,
-  generate_corpus, /api/audits/{job_id}/pause, indexing.max_file_size;
-  discovery actually requests a completion (native Ollama type or
-  OpenAI-compatible /v1); the bwrap probe demonstrates confidentiality
-  (HOME//etc tmpfs, network down); large-file uses a context-challenge file
-  or documented temporary indexing-limit authorization; clean-repo testing
-  uses a deliberately constructed fixture; ground truth never exposed to
-  reviewing agents. Executable scripts: scripts/qualification/
-  {local_checks.py (5/5 PASSED here), package_readiness.py (executed at
-  packaging), live_checks.py (honestly PENDING)}.
-
-## 1.0.7 — 2026-11-30 (seventh independent audit repair — stabilization)
-
-Fixes CR-078…CR-084 and the local-inference authorization inconsistency,
-plus re-audit defects; matrix in REPAIR_REPORT_v107.md. No new evidence
-categories, agent roles or architectural layers — existing policy
-centralized and enforced.
-
-### Analyzer authorization (CR-078/079)
-- ONE authoritative execution-policy boundary for every analyzer execution
-  (audits, probes, benchmarks, trusted-harness evaluations, proof-time
-  revalidation); fail-closed `evidence_safe` allowlist; harness runs under
-  the audit job's recorded consent; unauthorized evidence is inconclusive.
-- Claim binding: automatic defect proof restricted to analyzer-origin
-  findings with exact rule token, canonical path (omitted paths rejected),
-  intersecting range and optional version pin; broader AI claims keep
-  supporting-evidence status.
-
-### Reproduction plan integrity (CR-080/081)
-- The complete effective isolation policy is frozen at approval
-  (`isolation_json`, migration 28), enforced by the runner, revalidated
-  before process creation and validated after execution; weakened runtime
-  configurations can never downgrade an approved plan.
-- Complete plan validation + atomic claiming in ONE transaction BEFORE any
-  side effect; tampered/revoked/stale/mismatched plans refuse before
-  process creation (sentinel-proven).
-
-### Artifact security (CR-082/083)
-- Root-identity binding (device+inode) + descriptor-relative traversal
-  (openat, O_NOFOLLOW at every component) + bounded reads + fail-closed on
-  unsupported platforms.
-- Proof-time validation is unconditional: required artifacts derive from
-  the authoritative manifest (both captures mandatory); record/manifest
-  set equality enforced; complete plan hash revalidated at proof time.
-
-### Evaluation semantics (CR-084)
-- Every approved assertion is mandatory: `harness_established`/
-  `behavior_observed` require full completion; unsupported/unavailable
-  mandatory assertions keep the specification inconclusive.
-
-### Inference authorization consistency
-- ONE shared standalone authorization service for both verification
-  endpoints; external consent applies only to genuinely external
-  destinations; loopback and recorded trusted-LAN endpoints verify without
-  historical external consent; changed destinations need fresh declared
-  re-authorization.
-
-### Also fixed (re-audit)
-- Restored the manifest SHA comparison lost in the containment rewrite
-  (caught by the new regressions before release).
-- Preserved intended HTTP statuses through the rewritten verify paths.
-
-## 1.0.6 — 2026-11-30 (sixth independent audit repair release)
-
-Fixes CR-067…CR-077 plus five defects found in the integrated re-audit;
-cumulative matrix in REPAIR_REPORT_v106.md; conservative classification
-specification in docs/EVIDENCE_CLASSIFICATION.md.
-
-### Conservative evidence classification (architectural correction)
-- CR-067: observed execution facts vs proven claims — generic output/exit
-  matches are supporting evidence (`behavior_observed` → human review);
-  the trusted-harness `analyzer_rule` evaluator is the only automatic
-  defect-proof path.
-- CR-068: no automatic refutation — ordinary non-reproduction, missing
-  markers and empty output are inconclusive; dismissal only via recorded
-  human adjudication.
-- CR-069: syntax-aware Python symbol resolution (AST); unsound resolution
-  inconclusive; unrelated missing symbols never dismiss.
-
-### Reproduction workflow integrity
-- CR-070: immutable, hash-bound execution plans approved before execution;
-  atomic claiming with replay/concurrency prevention; the API accepts no
-  command — only the approved plan runs; network policy frozen.
-- CR-071: evidence requires completed executions with observed exits;
-  infrastructure failures never satisfy generic assertions.
-- CR-073: intended HTTP outcomes preserved; internal details no longer
-  leak; execution records preserved on failure.
-- CR-074: deterministic-only re-verification by default; AI verification
-  through the authorized standalone chain; authorization failures surfaced.
-- CR-077: approval-time specification hashes; chronology enforced
-  (spec → plan → execution start → completion); same-job substitution and
-  revoked/modified specifications rejected.
-
-### Patch lifecycle
-- CR-075: complete before/after manifests — created/modified/deleted
-  verified separately against the approved operations.
-- CR-076: proposal-time validation hash binding text, targets, operations
-  and snapshot; missing hashes and rejected/stale patches refused;
-  authoritative state reloads under the application lock.
-
-### Also fixed (integrated re-audit)
-- Multi-section diff parsing (section splitting + hunk accounting).
-- `Database.execute_rowcount` for atomic transition guards.
-- Manifest sorting for 3+ file patches; approved plan resource limits now
-  enforced by the runner.
-
-## 1.0.5 — 2026-11-30 (fifth independent audit repair release)
-
-Fixes CR-056…CR-066 plus four defects found in the integrated re-audit;
-cumulative matrix in REPAIR_REPORT_v105.md; trust-boundary model in
-docs/EVIDENCE_PROVENANCE.md.
-
-### Evidence provenance (architectural correction)
-- CR-056: trusted assertion evaluation — outcomes computed by application-
-  controlled evaluators from runner records; caller-supplied outcomes
-  structurally inexpressible; pre-approved hash-pinned specifications;
-  contradiction and unsupported-evaluator handling.
-- CR-057: execution provenance binding (job, snapshot, runner identity from
-  authoritative records); legacy evidence unverified.
-- CR-058: artifact integrity (runner-owned managed directory, sha256+size
-  manifests, no symlinks, disclosure of every integrity problem).
-- CR-059: complete production reproduction workflow via the API (approve →
-  preview → authorize → execute → evaluate → record → re-evaluate).
-
-### Inference authorization
-- CR-060: mandatory request identity through Agent.complete and all
-  production callers; missing bindings refused.
-- CR-064: fresh standalone consent bound to the recorded audit identity;
-  changed provider/model/destination refused without explicit
-  re-authorization.
-
-### Repair machinery
-- CR-061: robust multi-section unified-diff parsing (all targets, git
-  metadata, per-hunk accounting).
-- CR-062: genuine per-hunk applicability at declared positions.
-- CR-063: honest application results, transactional staging, integrity
-  revalidation, scope verification, concurrency serialization (+ the
-  previously missing patches lifecycle columns, migration 26).
-
-### Execution records and coverage truth
-- CR-065: authoritative execution status/diagnostics/provenance persisted;
-  NULL exits preserved; conservative legacy backfill.
-- CR-066: per-role evidence required; aggregate fallback removed; missing
-  mandatory work matrices block qualification.
-
-## 1.0.4 — 2026-11-30 (fourth independent audit repair release)
-
-Fixes CR-044…CR-055 plus four defects found in the integrated re-audit;
-cumulative matrix in REPAIR_REPORT_v104.md.
-
-### Evidence integrity
-- CR-044/045: one trusted execution-evidence validator (test_runs-bound,
-  assertion-based, artifact-checked) governs confirmation AND refutation;
-  phrase heuristics ("ok", matching strings) removed; ordinary
-  non-reproduction is inconclusive, only verified absence refutes.
-- CR-046: adjudication requires declared authority + substantive evidence
-  for proven-claim statuses; anonymous fallback removed.
-- CR-047: atomic, concurrency-safe adjudication transactions with rollback.
-
-### Inference authorization
-- CR-048: authorization binds manager instance, normalized destination,
-  explicit proxy routing and repository snapshot; per-request job identity
-  validated; endpoint/proxy mutation refused.
-- CR-049: standalone verification/repair establish explicit scoped contexts,
-  surface authorization refusals as 403, and preserve prior adjudication
-  evidence (the 1.0.3 route also crashed on a double-call bug).
-
-### Coverage and completion honesty
-- CR-051: per-role inspection states (delivered-vs-acknowledged chunk
-  spans); role completion never inferred from another reviewer's work.
-- CR-052: verification progress separated from inspection coverage —
-  verification can never raise inspection completeness.
-- CR-053: work completes only on required acknowledgements; bounded retries
-  and honest unresolved reporting.
-
-### Repair lifecycle
-- CR-050: consistent status vocabulary with modeled repair lifecycle;
-  qualification accounts every status (verified repairs resolve only with
-  evidence).
-- CR-054/055: repair proposals reach real inference through the configured
-  agent under their own authorization; agent-run records close honestly;
-  invalid patches rejected before persistence.
-
-## 1.0.3 — 2026-11-30 (third independent audit repair release)
-
-Fixes CR-035…CR-043 (several incomplete repairs of earlier findings) plus
-two defects found in the cumulative re-audit; cumulative matrix in
-REPAIR_REPORT_v103.md.
-
-### Verification integrity
-- CR-035: AI-proposed reproduction procedures are no longer evidence —
-  verification requires an executed, snapshot-bound reproduction record
-  (command, environment, isolation, expected/actual, exit status,
-  artifacts, authorization).
-- CR-036: refutation evidence is independently validated; false_positive
-  requires executed non-reproduction or recorded human adjudication — never
-  confidence scores or AI agreement.
-- CR-041: analyzer corroboration requires proven execution (analyzer_runs),
-  matching rule semantics, same job/snapshot, and a non-invalidated finding.
-- CR-042: centralized adjudication with transition policy, justification,
-  adjudicator identity and an append-only audit trail; the API can no longer
-  bypass release gates.
-
-### Inference authorization
-- CR-037: immutable job-scoped authorization (ContextVar) replaces the
-  shared mutable dict — no cross-job contamination, revalidation before
-  every retry, generation-counter invalidation on provider reconfiguration.
-- CR-038: loopback destinations no longer bypass provider/model identity;
-  URLs normalized; malformed URLs refuse.
-- CR-043: `trust_env=False` on all provider clients — environmental proxies
-  can never route source; explicit per-provider proxy documented.
-
-### Ledger and qualification
-- CR-040: exception-safe reconciliation (no leaked reservations on
-  unexpected errors) + documented crash-recovery policy for abandoned
-  reservations.
-- CR-039: persisted role-by-file work-unit matrix validated as an
-  independent qualification check; partial/failed specialist work cannot
-  satisfy role completion.
-
-### Re-audit fixes
-- Verification-stage authorization context no longer leaks on exceptions.
-- Test-suite stub-provider contamination eliminated (session hygiene).
-
-## 1.0.2 — 2026-11-30 (second independent audit repair release)
-
-Fixes CR-025…CR-034 plus three additional defects found re-examining the
-1.0.1 repairs; cumulative matrix in REPAIR_REPORT_v102.md.
-
-### Verification integrity (CR-025)
-- Full evidence must ground in the EXACT cited range (the 80-char prefix
-  check is gone); strict rejection of missing/malformed/reversed/out-of-
-  bounds ranges; verified_defect requires INDEPENDENT proof (deterministic
-  analyzer corroboration, a provided reproduction, or recorded human
-  adjudication) — AI-supplied booleans are reasoning, never evidence;
-  refutation evidence must ground in real source too.
-
-### Sandbox (CR-026/027/028)
-- bwrap network mode emits each namespace flag as its own argv element
-  (the 1.0.1 repair had silently regressed; tests now exact-match argv).
-- Process-group identity captured at spawn; cleanup effective even when the
-  parent exits before its children; Windows honestly reports no tree kill.
-- Deterministic bounded reader shutdown with capture_incomplete disclosure;
-  RLIMIT_FSIZE/NOFILE cap disk exhaustion; bwrap capability probe (presence
-  ≠ capability).
-
-### Qualification (CR-029/030/031)
-- Mandatory/optional runner policy: every framework detected in the snapshot
-  must produce genuine passing evidence; unavailable/skipped mandatory
-  runners fail; unknown/inconsistent outcomes rejected; optional runner
-  gaps become documented limitations.
-- Coverage gate is positive-validation only (fully_examined/
-  verification_completed); scope derives from the immutable snapshot;
-  exclusions need recorded authorization; empty scope cannot pass vacuously;
-  required role coverage is checked separately.
-- Findings gate is risk-aware across EVERY status: disputed and inconclusive
-  critical/high findings block; accepted_risk resolves only with recorded
-  authority (authorized_by + justification).
-
-### Inference authorization and ledger (CR-032/033/034)
-- ONE centralized fail-closed gate in manager.chat for all source-bearing
-  inference, bound to audit/provider/model; loopback vs trusted-LAN vs
-  external classification with robust URL parsing; redirects disabled on all
-  provider HTTP clients; authorization cleared on provider reconfiguration.
-- Atomic idempotent token-ledger reconciliation (BEGIN IMMEDIATE, safe
-  across separate connections); usage kinds reported/estimated/unknown/
-  failed; cancellations and transport failures accounted conservatively.
-- Empty model inventories are never "verified"; consented unverified
-  endpoints are announced as UNVERIFIED.
-
-### Re-audit follow-ups
-- Analyzer subprocesses: bounded capture, group kill, scratch HOME (was
-  unbounded capture + real $HOME).
-- GitHub write actions record UNCERTAIN outcomes when a connection fails
-  mid-flight — never a clean failure that invites a double-post.
-
-## 1.0.1 — 2026-11-30 (security and integrity repair release)
-
-Fixes all 24 findings (CR-001…CR-024) from the independent source
-inspection; full matrix in REPAIR_REPORT_v101.md.
-
-### Security (Priority 0)
-- CR-001: tiered fail-closed sandbox — bubblewrap strong isolation (RO system
-  binds, tmpfs /etc,/run,/var,/tmp,/home, clearenv, PID/net namespaces),
-  weak network-only unshare behind an explicit flag, fail-closed refusal when
-  no adequate tier exists; network authorization no longer disables other
-  isolation layers.
-- CR-006: bounded streaming output capture; process groups killed on cap,
-  timeout and cancellation (CR-008).
-- CR-009: analyzer execution-risk policy — ESLint (repo-controlled JS
-  config) and dependency scanners (external transmission) require explicit
-  consent; honored by audits, probes and benchmarks.
-- CR-010: GitHub write actions are atomically claimed, replay-proof,
-  payload-hash protected.
-- CR-014: Windows path validation (reserved names, ADS, invalid chars,
-  trailing dot/space, drive-relative, case collisions) applied to ingestion
-  and PR imports; CR-013: valid zip directory entries accepted.
-
-### Audit and qualification integrity (Priority 1)
-- CR-002: test evidence requires exit 0 + valid artifacts + nonzero executed
-  counts; nine outcome classes; failed runners can no longer hide behind a
-  passing secondary runner.
-- CR-003: verified_defect requires grounded evidence (evidence-in-source,
-  complete range validation, demonstrated execution path) — AI agreement
-  alone is never proof; refutations need evidence too.
-- CR-005: scope-driven coverage policy — missing coverage records fail;
-  partial coverage fails full-scope qualification; verdict precedence fixed.
-- CR-007: verifier test-discovery query corrected (was silently failing on a
-  wrong column).
-- CR-015/016/017: token estimation fixed; truncated excerpts can never claim
-  full inspection; large files chunked end-to-end with overlapping context.
-- CR-018: durable per-role work queues persisted per batch; resume without
-  lost or duplicated work.
-- CR-022: model-reported paths and finding locations validated against the
-  snapshot; invalid findings quarantined for human review.
-- CR-023: honest agent outcomes (completed/partial/failed/interrupted).
-
-### Benchmark integrity (Priority 2)
-- CR-004: strict one-to-one scorer (exact file identity, semantic identity,
-  range match, duplicate accounting); 1.0.0 benchmark results invalidated.
-- CR-019: full case accounting (intended/completed/failed/timed-out/skipped),
-  verification accuracy measured against ground truth, AI-vs-analyzer split,
-  holdout isolation enforced by construction (manifests excluded and scanned).
-- CR-020: run-scoped benchmark identifiers; user data never deleted.
-
-### Provider and integration reliability (Priority 3)
-- CR-012: explicit unknown providers rejected (no silent fallback); model and
-  endpoint identity verified before any source transmission; external
-  (non-loopback) endpoints require explicit consent.
-- CR-021: atomic token-budget reservations reconciled against the usage
-  ledger (concurrency-safe).
-- CR-011/024: complete PR pagination, base/head identity, transparent fetch
-  failures — incomplete ingestions are refused.
-- CR-008: genuine end-to-end cancellation via CancelToken across jobs,
-  inference, analyzers, test runners and subprocess trees.
-
-## 1.0.0 — 2026-11-30
-
-Initial release.
-
-### Core
-- FastAPI backend with SQLite persistence (21 migrations) and WAL mode.
-- Async job orchestration: persistent queue, staged checkpoints, pause /
-  resume / cancel / retry, startup recovery of interrupted jobs, bounded
-  concurrency with backpressure.
-- SSE event bus with durable replay (Last-Event-ID) and keep-alives.
-- Content-addressed caching keyed on content + tool version + model config.
-
-### Repository intelligence
-- Ingestion: local directories, ZIP archives, public/authorized git URLs
-  with branch/tag/commit checkout.
-- Indexing: language detection (40+ types), Python AST + Tree-sitter symbol
-  extraction, import/dependency graphs, duplicate-code detection,
-  architecture mapping, incremental snapshots with content manifests.
-- Immutable audit snapshots materialized via hard links; findings always
-  attributable to snapshot id + manifest hash.
-
-### Auditing
-- 10 audit modes; 16 agent roles with bounded, configurable inference
-  concurrency (sequential single-model mode included).
-- Context management: batch packing with token budgets, related-file
-  expansion, dependency-manifest injection, standards injection; partial
-  analysis is disclosed in agent output and coverage.
-- Independent verification engine: deterministic pre-checks + AI challenge
-  pass; nine finding statuses enforced; AI findings can never become
-  verified without grounded evidence.
-- Coverage tracking across AI / static / test dimensions with 8 states and
-  a per-agent × file matrix.
-- Release qualification with a published four-verdict decision table.
-- Repair recommendations: validated AI patch proposals, .patch export,
-  approval-gated application to an isolated working copy.
-
-### Integrations
-- 16 static analyzers with plugin registry, honest status reporting, and
-  install guidance (Ruff, Bandit, Semgrep, ESLint, tsc, Pyright, Gitleaks,
-  ShellCheck, Hadolint, OSV-Scanner, pip-audit, npm audit, Radon, Vulture,
-  debug-statements, task-markers).
-- Test runners: pytest, unittest, jest, vitest, playwright; sandboxed
-  execution (offline by default, memory/CPU/wall limits, isolated copy).
-- GitHub: public read/PR ingestion without auth; two-phase consent-gated
-  write actions; SARIF-compatible payloads for check-runs.
-- Reports: Markdown, HTML, PDF, JSON, CSV, SARIF 2.1.0; SHA256 recorded.
-
-### Platform
-- 19-section responsive dashboard (dark graphite/purple) with live SSE
-  progress and genuine backend data only.
-- Benchmarks: seeded-defect corpus (logic, security, cross-file, race,
-  state-machine, regression, dependency, incorrect tests, clean controls,
-  false-positive candidates, prompt injection, large-repo) with ground
-  truth kept out of agent prompts; deterministic + AI tracks.
-- Security hardening: path traversal / zip-bomb / symlink defenses, prompt
-  injection framing, credential redaction in logs and reports, localhost
-  binding by default, two-phase external actions.
-- Test suite: 105 tests covering security boundaries, ingestion, analyzers,
-  provider protocols, audit lifecycle, coverage, reports, API, sandbox,
-  qualification, benchmarks, and GitHub consent gates.
-
-
-# Changelog — 1.1.1 (2026-12-01)
-
-## Production integration and correctness (CR-104…CR-115)
-- CR-104 capability probing under job authorization; classified outcomes;
-  config-aware cache. Integration: real-audit fixture tests.
-- CR-105 compact schemas wired into production agents (response_mode), safe
-  assembly, reliability recording; comprehensive mode preserved.
-- CR-106 adaptive profiles/plans persisted per audit; same-provider
-  classification routing pre-authorized; explicit agents preserved.
-- CR-107 structured edit specs drive RepairEngine.propose; per-request and
-  config fallback; strategy + validation hash persisted.
-- CR-108 retrieval context + bounded investigation in reviewer workflow.
-- CR-109 union aggregate recall everywhere; legacy double counting removed.
-- CR-110 corpus sanitization + automated leakage checks (both corpora).
-- CR-111 genuine ablation runner: both arms execute; honest statuses.
-- CR-112 strict comparison equivalence with declared variables + reasons.
-- CR-113 immutable benchmark run configuration + resume binding (migration 33).
-- CR-114 fingerprint-based historical comparison stage + API.
-- CR-115 checkpoints/progress docs updated from source.
-- Dashboard: six new Intelligence views wired to production endpoints.
-- Independent audit finding fixed: bipartite matcher used-left invariant
-  (one claim can no longer satisfy two ground-truth defects).
-
-Migrations 29-33. No security boundary weakened; no new external dependency.
+# 1.1.18 release candidate
+
+- Installed on Ubuntu Station over the existing 1.1.9 service. Schema migrated 33 → 35 with operator repositories, jobs, and findings retained. Health reports 1.1.18.
+- Station live checks used a disposable known-defect fixture. Bandit detected the four seeded defects. Sandboxed Ruff reported none. Logic review was partial, security review timed out, and verification ran on the configured Portable endpoint. Reports exported in all six formats. Deterministic benchmark recall was 0.3. Patch proposals were rejected by diff validation and were not applied. Cancel and recover both worked. Specialist security assessment was not repeated and has not passed.
+- Preserved continuation repairs for benchmark F1 and false-alarm accounting, language indexing, bounded source reads, context retrieval, and analyzer path handling.
+- Corrected patch generation and parsing for header-shaped lines, mixed line endings and missing final newlines.
+- Published cache results atomically so interrupted writes preserve the previous entry.
+- Restored dashboard active-audit polling initialization and repaired bounded SSE reconnect and terminal closure.
+- Updated dashboard version display, checkpoint integration documentation and release qualification fixtures.
+- Handle error-only OpenAI-compatible responses, leave F1 undefined for incomplete inputs, reuse split source lines within context assembly, and recognize UTF-8 text during binary detection.
+
+# 1.1.17
+
+## Fixed — IR-076 (third corrective pass; discovered by the 7-order matrix)
+
+- IR-076 (two-part fix, reproduced by the 7-order matrix on seeds
+  5678/2026/9999): provider requests attributed to the wrong audit
+  window.
+  (a) Production: a failing role task no longer leaves SIBLING role
+  tasks running — `run_roles` uses a fail-fast gather with explicit
+  sibling cancellation (bare `asyncio.gather` let surviving roles keep
+  issuing requests after the job went terminal). Regression test
+  TestIR076FailFastGather pins the contract.
+  (b) Harness isolation: startup recovery (CR-144) sweeps EVERY queued
+  job row, so a stale queued job left by an earlier test was dispatched
+  DURING a later test's capture window and its schema-bearing requests
+  were attributed to that test's arm. `run_job_sync` now cancels stale
+  non-terminal jobs before starting the manager (CR-189's module
+  teardown already covered the module boundary; this closes the
+  within-module window).
+
+## Fixed — groups G-L (second corrective session; 41 additional findings)
+
+- IR-048: RRF fusion deduplicates per channel (duplicate symbol hits no
+  longer distort the fused ranking).
+- IR-049/051: focused-retrieval coordinates are always valid (empty ranges
+  end before start; excerpts cut at complete lines so manifest and content
+  agree).
+- IR-050: malformed cache envelopes behave as misses (any envelope defect).
+- IR-052: an empty FTS index rebuilds lazily instead of persisting empty.
+- IR-053: cross-file retrieval consults outgoing dependencies too.
+- IR-054: symbol hits in large files deliver a window centered on the
+  requested function.
+- IR-056: dedup keys use the EXACT line (the 5-line bucket merged distinct
+  defects).
+- IR-057/059: identity is case-preserving and canonical (no lowercase
+  merging of case-distinct files; ./a.py == a.py).
+- IR-058: invalid coordinates (fractional/reversed/non-positive) are marked
+  location_valid=0 (new migration 35).
+- IR-060: the similarity dedup layer compares across DIFFERENT fingerprints.
+- IR-061/062: the verification-cache key carries the full provider identity
+  and hashes evidence/explanation.
+- IR-063: evidence grounding requires token-boundary matches (partial token
+  matches no longer credited).
+- IR-064: unmatched legacy findings are legacy_unresolved, never resolved.
+- IR-065: one historical defect matches at most one current finding.
+- IR-066: classification totals are exclusive (recurring no longer
+  double-counted as existing/moved).
+- IR-067 already in the first session; this session adds:
+- IR-011/013: zero-executed passes and negative counts are invalid
+  qualification evidence.
+- IR-012: qualification framework detection mirrors the runner exactly
+  (the literal "test_*.py" suffix bug fixed).
+- IR-014: static coverage no longer upgrades to fully_examined on one
+  unspecified analyzer completion.
+- IR-015: extent credit uses acknowledged ∩ delivered spans.
+- IR-016: clean-control false-alarm rate divides by the control count.
+- IR-017: matching minimizes total localization distance among
+  maximum-cardinality assignments.
+- IR-018: absent ground truth is unresolvable, not "confirmed clean".
+- IR-033: job completion gates on every mandatory stage completing or
+  recording an explicit skip.
+- IR-034: a cancellation arriving during the final stage is honored before
+  the completion write.
+- IR-035/037: the dashboard reconciles added/removed jobs and keeps
+  monitoring through empty collections.
+- IR-068: baseline comparison reads ALL previous findings (the silent
+  LIMIT 500 is gone).
+- IR-069/070: comparison identity is the authoritative fingerprint (not
+  truncated titles); silent [:200] caps removed.
+- IR-075: routing treats unknown parameter counts as unknown (no invented
+  10**9 default).
+- IR-009: regression harnesses select findings deterministically (explicit
+  ordering + identity filter).
+- IR-010: analyzer-dependent tests validate their prerequisite.
+- Residuals: CR-104..CR-115 integration annotation restored; the IR-031
+  parser guard refined (satisfied hunks restart sections, unsatisfied hunks
+  keep header-shaped lines as content).
+
+
+## Fixed — IR-006..IR-067 (comprehensive corrective release; every confirmed defect reproduced on the untouched 1.1.16 baseline before repair)
+
+Shared contracts introduced (not 65 isolated patches): database ownership
+and transaction lifecycle (db/database.py); job scheduling and
+terminal-state transitions (core/jobs.py); provider response completion
+and error classification (ai/ollama.py, ai/openai_compat.py); JSON
+extraction/repair with evidence integrity (ai/structured.py); report
+completeness (reports/); diff generation and application agreement
+(audit/patch_edits.py + audit/repair.py); event delivery with overflow
+recovery (core/events.py + api/sse.py); repository intelligence cache
+identity (repo/index.py); context work contracts and budgeting
+(agents/context.py, agents/budget.py).
+
+- IR-006: closure during an open transaction ROLLS BACK (1.1.16 committed).
+- IR-007: closed handles are terminal; DatabaseClosedError replaces the
+  1.1.16 CR-195 silent reconnection; the error carries closer diagnostics.
+- IR-008: open/close diagnostics with caller fingerprints + counters.
+- IR-019: startup recovery schedules each job exactly once (the re-queued
+  'running' rows no longer also match the queued sweep — double dispatch
+  reproduced).
+- IR-020: engine-init failures finalize the job and release the worker
+  slot (2 failures on capacity 2 left 0/3 jobs run — reproduced).
+- IR-021: dispatch is idempotent per job id (overwritten _tasks entries
+  orphaned live jobs — reproduced).
+- IR-022/023/024: provider responses are COMPLETE or CLASSIFIED — no done
+  chunk, protocol error lines and error bodies raise classified errors.
+- IR-025: JSON extraction keeps whole arrays (first-element truncation
+  reproduced).
+- IR-026: repair never modifies valid JSON (smart quotes corrupted
+  evidence — reproduced).
+- IR-027: recovery tokens count attempts beyond the first; stats sum
+  recovery rows only (first-pass inflation reproduced).
+- IR-028: silent findings caps removed from md/html/pdf reports.
+- IR-029: HTML reports render audit-specific limitations.
+- IR-030/032: generated diffs carry GNU no-EOL markers; validation diff ==
+  applied diff (git apply --check verified).
+- IR-031: header-shaped hunk content no longer parsed as new sections.
+- IR-036: subscriber-queue overflow is recorded (queue+bus) and the SSE
+  stream self-heals by replaying the durable gap.
+- IR-038/043: duplicate detection counts all pairs (first-path map missed
+  B<->C) and scans windows lazily.
+- IR-039/040/041: relative Python imports resolve; JS side-effect and
+  single-line Go imports extracted.
+- IR-042: bounded inspection reads stream bytes (no whole-file allocation).
+- IR-044: unreadable mandatory sources become explicit omissions in the
+  work contract (1.1.16 dropped them silently).
+- IR-045: segmentation shrinks windows until they respect the item budget.
+- IR-047: architecture map populates component languages.
+- IR-055: PARSER_VERSION participates in intelligence cache fingerprints.
+- IR-067: retrieval allocations clamped to >= 0 (negative allocations
+  manufactured source capacity).
+- IR-002/003: stale continuation/qualification docs archived under
+  docs/archive-1.1.16/; this CHANGELOG and CONTINUE-FROM-HERE.md are the
+  only current documents.
+- Dashboard banner now displays v1.1.17 (version consistency).
+
+# 1.1.16
+
+## Fixed — CR-189..CR-194 (corrective release; every defect reproduced before repair)
+
+- CR-191: durable work-queue retry preserves work-item identity and completes
+  segment work. The 1.1.15 retry branch re-grouped retried items through the
+  splitter, which assigns NEW segment ids while the retry counter stays keyed
+  by the original id — re-split segments re-entered the queue with a fresh
+  retry budget and the batch loop never terminated (reproduced hang in
+  test_checkpoint_resume_no_duplicates, faulthandler stack at run_role). Retry
+  groups now keep the same work items and identities; an item whose estimate
+  exceeds the batch budget is queued alone and stays subject to the
+  submission-budget gate. Completion additionally required every delivered
+  chunk to be fully_included, but segment batches are window-capped BY DESIGN
+  (a fragment must not claim the whole file, CR-016), so a segment item could
+  never complete: it retried, was re-delivered identically, and the old
+  re-splitting turned that into the unbounded hang. Completion now checks
+  SEPARATELY that the agent acknowledged examination of the delivered source
+  AND that the delivered chunks span the item's range or fragment
+  (_range_covered caps the obligation at the real file extent, so window-capped
+  WHOLE-FILE work still stays pending). Retry-exhausted SEGMENTS now fail
+  their PARENT durably — previously the checkpoint filter dropped segment ids
+  and nothing re-attributed the failure, so a fully-exhausted parent was
+  neither completed nor failed (silent work loss).
+- CR-192: request-budget source floor restored. The planner let the retrieval
+  budget consume everything above the 64-token source minimum (reproduced:
+  source_budget_tokens=64 beside 1853 retrieval tokens inside a 2696-token
+  effective prefill) — every real work item then fragmented into 1-line
+  segments that can never complete. SOURCE_FLOOR_TOKENS=600 (the planner's
+  documented contract) now outranks retrieval: retrieval shrinks, drops to
+  zero, and only then may the plan go infeasible.
+- CR-193: snapshot manifest-identity refusals carry the bidirectional content
+  problems. The identity check returned early with only the identity reason,
+  so callers keying on "problems" (deleted-row detection, operator tooling)
+  saw no diagnostic detail for a compromised snapshot. The same content scan
+  now runs in the identity branch and its findings merge into the disclosure.
+- CR-194: binary manifest identity spans the historical record shapes. The
+  modern indexer records a binary digest in content_hash with language NULL;
+  the 1.1.12 indexer stashed it in language with content_hash NULL. The
+  canonical recompute maps the digest into content_hash whichever column
+  carries it and pins language='' for binary rows — a genuine historical
+  record keeps its manifest identity while any digest change (either column)
+  is still refused; the CR-172 size check continues to guard historical
+  content.
+- CR-189: test-suite isolation (fixture defect, not production code). The
+  1.1.15 tamper tests corrupted the SHARED session snapshot (deleted a file +
+  its index row from snapshot 1) — every later snapshot consumer (engine
+  audits, work queue, patch apply, reuse) then failed, 22/22/33/10/7/16
+  failures per execution order. Tamper scenarios now use disposable
+  snapshots; CONTINUE-FROM-HERE.md re-annotates the CR-104..CR-115
+  production-integration state (checkpoint documentation consistency).
+  Final qualification added two further isolation repairs: the CR-144
+  dispatch-after-restart repro and the job-manager lifecycle probe finalize
+  non-terminal residue from earlier tests (a zombie "running" row occupies
+  the single concurrency slot and starves the repro under shuffled order —
+  production recovery semantics are unchanged and correct), and the CR-116
+  constrained-switch assertions now scope to the AUDIT arm's requests,
+  excluding the capability registry's own probe requests (the probe is
+  trivial-schema constrained provider discovery that fires after an
+  explicit invalidate(); whether it had already run was order luck, not a
+  constrained-output leak).
+
+## Added
+
+- tests/test_v1116_repairs.py: 13 tests — the twelve §4 segmented-work
+  correctness scenarios (complete/explicitly-partial/missing-malformed
+  acknowledgements, repeated+overlapping segments, oversized items, retry
+  exhaustion, request-budget deferral, interrupted audits, checkpoint
+  recovery without duplicate delivery, accurate coverage accounting,
+  deterministic termination) plus genuine 1.1.15→1.1.16 database upgrade
+  tests (legacy schema migration, ambiguous run_tests refusal, explicit
+  consent survival).
+
+# 1.1.15
+
+## Fixed — CR-185..CR-190 (corrective release; every defect reproduced on 1.1.14 before repair)
+
+- CR-185: one authoritative version source — the runtime version is derived
+  from the VERSION file (1.1.14 hardcoded "1.1.10" in coderaven/__init__.py
+  while VERSION said 1.1.14); the dashboard banner no longer shows a stale
+  "v1.1.5" fallback. Automated consistency tests now assert that the package
+  version, the health endpoint and the dashboard banner agree with VERSION.
+- CR-186: durable work-queue termination verified — permanently malformed
+  responses terminate within the bounded retry path and are disclosed
+  durably; cancelled runs stop promptly with recoverable state; regrouping
+  preserves retry budgets (attempt lineage keyed by item identity survives
+  queue re-grouping). Segment crediting, overlapping-range delivery and the
+  bounded-retry machinery pass dedicated tests.
+- CR-187: legacy execution authorization — a job recovered from a 1.1.13-era
+  database carries an ambiguous run_tests flag (the pre-CR-183 route merged
+  mode recommendations into consent). The engine now authorizes test
+  execution ONLY on an explicitly recorded grant; ambiguous legacy flags
+  skip with a durable disclosure instead of executing. Genuine 1.1.13-shaped
+  database upgrade tests verify both refusal (ambiguous) and preserved
+  execution (explicit consent).
+- CR-188: snapshot publication consistency — a failure in ANY window of
+  publication (row insert → directory rename → index storage) now rolls
+  back the snapshots row, the published directory and the staging tree;
+  the 1.1.14 code rolled back only after the rename, leaving an orphaned
+  incomplete row visible to consumers (reproduced with controlled
+  filesystem and index failures).
+- CR-189: regression isolation — ambient proxy environment variables are
+  scrubbed for every test (provider clients honored launcher-environment
+  proxies), and API-context lifecycle isolation is enforced (a prior
+  TestClient lifespan closed the shared context database; API launches now
+  bind a fresh context).
+- CR-190: all production ruff diagnostics resolved (coderaven/ now passes
+  clean; bandit: zero high-severity findings). Regression runs in normal
+  order and shuffle seeds recorded in the release qualification report.
+
+## Qualification
+- Reproduction suite: tests/test_v1115_repairs.py (14 tests) — all pass on
+  1.1.15, and the CR-185/187/188 subsets FAIL on 1.1.14 (documented before/
+  after evidence).
+- Historical database upgrade: genuine 1.1.13-shaped DB migrates and the
+  engine refuses ambiguous legacy test authorization; explicit consent is
+  preserved.
+- Production lint: ruff coderaven/ = 0 diagnostics (was 9 in production
+  paths); bandit high = 0.

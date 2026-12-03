@@ -25,22 +25,66 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ctx = build_context()
-    set_context(ctx)
-    await ctx.job_manager.start()
-    log.info("%s %s ready — serving on %s:%s", APP_NAME, __version__,
-             ctx.config.server.host, ctx.config.server.port)
-    try:
-        yield
-    finally:
-        from coderaven.core.jobs import JobManager
+    from coderaven.core.jobs import scheduler_ownership
+    from coderaven.reports.common import recover_report_files
 
-        if isinstance(ctx.job_manager, JobManager):
-            await ctx.job_manager.shutdown()
+    try:
+        with scheduler_ownership(ctx.db.path):
+            set_context(ctx)
+            ctx.github.recover_interrupted_actions()
+            ctx.repair.recover_unregistered_copies()
+            for directory in Path(ctx.config.reports.output_dir).glob("audit-*"):
+                if directory.is_dir() and not directory.is_symlink():
+                    recover_report_files(ctx.db, directory)
+            await ctx.job_manager.start()
+            log.info("%s %s ready — serving on %s:%s", APP_NAME, __version__,
+                     ctx.config.server.host, ctx.config.server.port)
+            try:
+                yield
+            finally:
+                await ctx.job_manager.shutdown()
+    finally:
         ctx.db.close()
         log.info("shutdown complete")
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan,
                   docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+    # 1.1.11 audit: the API had no Origin/Host validation — a browser on the
+    # operator's machine could cross-site POST to unauthenticated mutating
+    # endpoints (pause/cancel/patch apply) and DNS rebinding defeats the
+    # loopback binding entirely. Conservative guard: Host must be a loopback
+    # or the configured bind; cross-site browser Origins are refused.
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import JSONResponse as _JR
+
+    # 0.0.0.0 here is a Host-HEADER allowlist entry (for operators who
+    # explicitly bind all interfaces per docs/SECURITY.md), not a bind —
+    # the config default is 127.0.0.1 (ruff S104 is a bind heuristic)
+    _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "0.0.0.0",  # noqa: S104
+                      "testserver", "test"}
+
+    class _LocalOriginGuard(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            host = (request.headers.get("host") or "").split(":")[0].strip("[]").lower()
+            if host and host not in _ALLOWED_HOSTS and not host.startswith("127.")                     and not host.startswith("10.") and not host.startswith("192.168."):
+                return _JR({"error": "refused: unknown Host header "
+                                    "(possible DNS rebinding)"}, status_code=403)
+            origin = request.headers.get("origin")
+            if origin and request.method not in ("GET", "HEAD", "OPTIONS"):
+                try:
+                    from urllib.parse import urlsplit
+                    ohost = urlsplit(origin).hostname or ""
+                except ValueError:
+                    ohost = ""
+                if ohost and ohost != host and ohost not in ("127.0.0.1", "localhost"):
+                    return _JR({"error": "refused: cross-site origin on a "
+                                        "mutating endpoint"}, status_code=403)
+            return await call_next(request)
+
+    app.add_middleware(_LocalOriginGuard)
     from coderaven.api import (
         routes_audits,
         routes_findings,

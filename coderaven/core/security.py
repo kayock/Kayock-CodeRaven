@@ -11,6 +11,7 @@ ingestion, patching, snapshot access and GitHub imports.
 """
 from __future__ import annotations
 
+import codecs
 import re
 import stat
 import zipfile
@@ -104,13 +105,20 @@ def contained_path(root: Path, relative: str | Path) -> Path:
 
 
 def is_symlink_escape(root: Path, target: Path) -> bool:
-    """True when ``target`` is a symlink whose resolution leaves ``root``."""
+    """True when ``target`` is a symlink whose resolution leaves ``root``.
+
+    A DANGLING symlink (target missing) resolves nowhere and cannot escape;
+    1.1.11 audit: treating every OSError as an escape made repositories
+    containing broken symlinks unimportable. Such links are still excluded
+    from audit content by the indexer (status unsafe_symlink)."""
     try:
         if not target.is_symlink():
             return False
         resolved = target.resolve()
         root_resolved = root.resolve()
         return resolved != root_resolved and root_resolved not in resolved.parents
+    except FileNotFoundError:
+        return False  # dangling: escapes nowhere
     except OSError:
         return True
 
@@ -120,8 +128,14 @@ def is_probably_binary(chunk: bytes) -> bool:
         return True
     if not chunk:
         return False
-    printable = sum(1 for b in chunk if 32 <= b < 127 or b in (9, 10, 13))
-    return printable / len(chunk) < 0.75
+    # A bounded source sample may end in the middle of a UTF-8 character.
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(chunk, final=False)
+    except UnicodeDecodeError:
+        text = chunk.decode("ascii", errors="replace")
+    printable = sum(char.isprintable() or char in "\t\n\r"
+                    for char in text if char != "\ufffd")
+    return not text or printable / len(text) < 0.75
 
 
 def _zip_entry_kinds(zf: zipfile.ZipFile) -> Iterator[tuple[zipfile.ZipInfo, int]]:
@@ -181,6 +195,13 @@ def sanitize_for_prompt(text: str, max_chars: int) -> str:
         text = text[:max_chars] + f"\n... [truncated at {max_chars} characters]"
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     cleaned = cleaned.replace("<|", "<\u200b|").replace("|>", "|\u200b>")
+    # 1.1.11 audit: repo content could forge the batch framing markers
+    # (=== END FILE === / === TASK ===) and re-frame the prompt — the
+    # markers are neutralized in untrusted content before delivery
+    for marker in ("=== BEGIN FILE", "=== END FILE", "=== TASK ===",
+                   "=== END FILE (untrusted", "=== INVESTIGATION ==="):
+        cleaned = cleaned.replace(
+            marker, "--[framing marker removed by sanitizer]--")
     return cleaned
 
 

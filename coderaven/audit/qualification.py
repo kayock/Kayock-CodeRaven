@@ -18,30 +18,11 @@ class ReleaseQualification:
         self.snap = snapshot_service
 
     def _detected_frameworks(self, snapshot_id: int) -> set[str]:
-        """CR-029: mandatory runners = frameworks detectable from the immutable
-        snapshot (manifest-driven, mirroring testing.runners.detect_frameworks)."""
-        out: set[str] = set()
-        paths = {f["path"] for f in self.snap.files(snapshot_id)}
-        names = {p.rsplit("/", 1)[-1] for p in paths}
-        if any(p.lower().endswith("test_*.py") or p.lower().endswith("_test.py")
-               for p in paths) or {"pytest.ini", "pyproject.toml"} & {n.lower() for n in names}:
-            out.add("pytest")
-        if "setup.py" in names or any(p.lower().endswith("test_*.py") for p in paths):
-            out.add("unittest")
-        if "package.json" in names:
-            try:
-                pkg = json.loads(self._read(snapshot_id, "package.json", 20000) or "{}")
-                deps = json.dumps(pkg.get("devDependencies", {})) + json.dumps(pkg.get("dependencies", {}))
-                scripts = pkg.get("scripts", {}) or {}
-                if "test" in scripts and "vitest" in deps:
-                    out.add("vitest")
-                if "test" in scripts and "jest" in deps:
-                    out.add("jest")
-                if "playwright" in deps:
-                    out.add("playwright")
-            except (ValueError, TypeError):
-                pass
-        return out
+        """Apply runner detection to the registered snapshot inventory."""
+        from coderaven.testing.runners import frameworks_for_files
+
+        paths = (item["path"] for item in self.snap.files(snapshot_id))
+        return set(frameworks_for_files(paths, lambda path: self._read(snapshot_id, path, 20_000)))
 
     # ------------------------------------------------------------- detection
     def _find(self, snapshot_id: int, names: tuple) -> list[str]:
@@ -162,10 +143,23 @@ class ReleaseQualification:
             # count consistency: exit 0 with failed>0, or counts not summing
             # to total, contradict the artifact
             total = r.get("total")
+            # IR-013 (1.1.17): NEGATIVE counts are inconsistent evidence —
+            # 1.1.16 accepted them (passed=-3 summed to the total and the
+            # consistency check stayed green).
+            for _k in ("total", "passed", "failed", "skipped"):
+                _v = r.get(_k)
+                if isinstance(_v, (int, float)) and _v < 0:
+                    outcome = "invalid_result_artifact"
+                    break
             if total is not None:
                 s = (r.get("passed") or 0) + (r.get("failed") or 0) + (r.get("skipped") or 0)
                 if s != total and outcome == "passed":
                     outcome = "invalid_result_artifact"
+                # IR-011 (1.1.17): a run reporting ZERO executed tests is
+                # not "passing" evidence — 1.1.16 accepted total=0,
+                # passed=0 as a green mandatory runner.
+                if (total == 0) and outcome == "passed":
+                    outcome = "no_tests_collected"
             if r.get("exit_code") == 0 and (r.get("failed") or 0) > 0 and outcome == "passed":
                 outcome = "invalid_result_artifact"
             outcomes.append((r, outcome))
@@ -214,27 +208,22 @@ class ReleaseQualification:
             missing_ev = sorted(mandatory - passed_frameworks)
             add("tests", "Mandatory runner evidence", "fail",
                 f"mandatory runner(s) without genuine passing evidence: {', '.join(missing_ev)}")
-            fw = r.get("framework", "?")
-            if outcome == "passed":
-                evidence_runs.append(f"{fw}: {r.get('passed')} passed / {r.get('total')} total")
-            elif outcome == "failed_tests":
-                hard_failures.append(f"{fw}: {r.get('failed')} test(s) FAILED (exit={r.get('exit_code')})")
-            elif outcome == "collection_error":
-                hard_failures.append(f"{fw}: collection/execution error (exit={r.get('exit_code')})")
-            elif outcome == "missing_dependency":
-                hard_failures.append(f"{fw}: missing dependency — tests could not run")
-            elif outcome == "invalid_result_artifact":
-                hard_failures.append(f"{fw}: exit {r.get('exit_code')} but result artifact invalid/missing")
-            elif outcome == "interrupted":
-                hard_failures.append(f"{fw}: interrupted (timeout/cancel)")
-            elif outcome == "no_tests_collected":
-                hard_failures.append(f"{fw}: exit {r.get('exit_code')} but ZERO tests collected — no evidence")
-            elif outcome == "skipped_tests_only":
-                hard_failures.append(f"{fw}: all {r.get('total')} tests skipped — no evidence")
             # runner_unavailable / skipped → warn, not fail (tool absent ≠ repo failed)
         if tests_result.get("status") == "not_authorized":
+            # CR-183: disclosure carries the authorization provenance — a
+            # mode recommendation never became consent, and an explicit
+            # refusal (or omission, which is NOT consent) leaves mandatory
+            # test evidence missing → insufficient qualification evidence
+            provenance = ("recommended by mode, operator refused"
+                          if tests_result.get("recommended_by_mode")
+                          and tests_result.get("explicit_authorization") is False
+                          else "recommended by mode, operator omitted "
+                               "authorization (omission is not consent)"
+                          if tests_result.get("recommended_by_mode")
+                          else "not requested and not authorized")
             add("tests", "Test execution authorized and completed", "fail",
-                "repository tests were NOT authorized for this job — functional behavior is unverified")
+                "repository tests were NOT authorized for this job — functional "
+                f"behavior is unverified ({provenance}) — INSUFFICIENT EVIDENCE")
         elif not outcomes:
             add("tests", "Test execution evidence", "fail",
                 f"no test run recorded (status={tests_result.get('status')})")

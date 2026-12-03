@@ -23,6 +23,7 @@ precision, matching and verification semantics cannot drift between tracks:
 from __future__ import annotations
 
 import logging
+from collections import defaultdict, deque
 
 log = logging.getLogger("coderaven.benchmarks.scoring")
 
@@ -148,55 +149,63 @@ def _gt_sort_key(g: dict) -> tuple:
 
 
 def maximum_matching(findings: list[dict], ground_truth: list[dict]) -> list[tuple[int, int, int]]:
-    """CR-096: deterministic maximum-cardinality bipartite matching.
+    """Find maximum cardinality, then globally minimum total distance.
 
-    Returns ``(finding_index, gt_index, distance)`` triples. Vertices are
-    visited in canonical content order and candidate edges in ascending
-    distance, so the result is independent of input order and prefers the
-    strongest (closest) admissible matches among equally complete assignments.
-    Augmentation guarantees MAXIMUM cardinality — a greedy first-compatible
-    pass cannot lose a match that a reassignment would enable.
+    Successive shortest augmenting paths can reverse prior assignments.
+    Canonical vertex ordering makes equal-cost tie handling repeatable.
     """
     f_order = sorted(range(len(findings)), key=lambda i: _finding_sort_key(findings[i]))
     g_order = sorted(range(len(ground_truth)), key=lambda i: _gt_sort_key(ground_truth[i]))
-    # adjacency: finding -> list of gt indices, strongest distance first
-    adj: dict[int, list[tuple[int, int]]] = {}
-    for fi in f_order:
-        edges = []
-        for gi in g_order:
-            d = _match_distance(findings[fi], ground_truth[gi])
-            if d is not None:
-                edges.append((d, gi))
-        if edges:
-            adj[fi] = [gi for _d, gi in sorted(edges)]
-    match_gt: dict[int, int] = {}   # gt index -> finding index
-    used_left: set[int] = set()     # findings already owning a match — a
-    # single claim must NEVER satisfy two ground-truth defects (1.1.1 audit
-    # finding: the 1.1.0 matcher could double-assign one claim, inflating
-    # detected counts; Kuhn's algorithm requires the used-left invariant)
+    left, right = len(f_order), len(g_order)
+    source, sink = left + right, left + right + 1
+    graph = [[] for _ in range(sink + 1)]
 
-    def try_augment(fi: int, visited: set[int]) -> bool:
-        if fi in used_left:
-            return False
-        for gi in adj.get(fi, []):
-            if gi in visited:
-                continue
-            visited.add(gi)
-            holder = match_gt.get(gi)
-            if holder is None or try_augment(holder, visited):
-                match_gt[gi] = fi
-                used_left.add(fi)
-                return True
-        return False
+    def add(start, end, cost):
+        edge = [end, len(graph[end]), 1, cost]
+        graph[start].append(edge)
+        graph[end].append([start, len(graph[start]) - 1, 0, -cost])
+        return edge
 
-    for fi in f_order:
-        try_augment(fi, set())
-    result = []
-    for gi, fi in match_gt.items():
-        d = _match_distance(findings[fi], ground_truth[gi])
-        result.append((fi, gi, d if d is not None else 0))
-    result.sort()
-    return result
+    paths = defaultdict(list)
+    for j, gi in enumerate(g_order):
+        paths[_gt_sort_key(ground_truth[gi])[0]].append(j)
+        add(left + j, sink, 0)
+    matches = []
+    for i, fi in enumerate(f_order):
+        add(source, i, 0)
+        for j in paths[_finding_sort_key(findings[fi])[0]]:
+            gi = g_order[j]
+            cost = _match_distance(findings[fi], ground_truth[gi])
+            if cost is not None:
+                matches.append((fi, gi, cost, add(i, left + j, cost)))
+
+    while True:
+        distance = [float("inf")] * len(graph)
+        previous = [None] * len(graph)
+        distance[source] = 0
+        pending = deque([source])
+        queued = {source}
+        while pending:
+            node = pending.popleft()
+            queued.remove(node)
+            for index, (dest, _, capacity, cost) in enumerate(graph[node]):
+                candidate = distance[node] + cost
+                if capacity and candidate < distance[dest]:
+                    distance[dest] = candidate
+                    previous[dest] = (node, index)
+                    if dest not in queued:
+                        queued.add(dest)
+                        pending.append(dest)
+        if previous[sink] is None:
+            break
+        node = sink
+        while node != source:
+            parent, index = previous[node]
+            edge = graph[parent][index]
+            edge[2] -= 1
+            graph[node][edge[1]][2] += 1
+            node = parent
+    return sorted((fi, gi, cost) for fi, gi, cost, edge in matches if not edge[2])
 
 
 # ------------------------------------------------------------- scoring
@@ -215,7 +224,7 @@ def score_findings(findings: list[dict], ground_truth: list[dict],
     """
     claims = [f for f in validate_findings(findings)
               if (f.get("severity") or "info").lower() != "info"]
-    if clean_case or not ground_truth:
+    if clean_case:
         duplicates = 0
         seen_titles: set[tuple] = set()
         for f in claims:
@@ -231,6 +240,20 @@ def score_findings(findings: list[dict], ground_truth: list[dict],
                 "matched_findings": [], "matched_gt_ids": [],
                 "matched_gt_files": [], "match_distances": [],
                 "missed": [g.get("file") for g in ground_truth]}
+    if not ground_truth:
+        # IR-018 (1.1.17): ABSENT ground truth is not a clean control —
+        # 1.1.16 treated an empty ground-truth list as "confirmed clean"
+        # and scored every claim as a false alarm. A case with no ground
+        # truth is UNRESOLVABLE: claims cannot be adjudicated and the
+        # scores stay undefined.
+        return {"expected_defects": 0, "detected": 0,
+                "false_positives": None, "duplicates": 0,
+                "recall": None, "precision": None,
+                "false_positive_rate": None,
+                "ground_truth_status": "absent",
+                "matched_findings": [], "matched_gt_ids": [],
+                "matched_gt_files": [], "match_distances": [],
+                "missed": []}
     validate_ground_truth(ground_truth)
     pairs = maximum_matching(claims, ground_truth)
     matched_gt_ids = sorted(gi for _fi, gi, _d in pairs)
@@ -352,11 +375,7 @@ def score_verification(findings: list[dict], ground_truth: list[dict],
         if decision:
             counts["decisions_total"] += 1
             if status == "verified_defect":
-                if not ground_truth:
-                    # clean control: verifying a defect there is incorrect
-                    counts["incorrect"] += 1
-                    counts["incorrect_positive"] += 1
-                elif dists:
+                if dists:
                     counts["correct"] += 1
                     counts["correct_positive"] += 1
                 elif not gt_complete:
@@ -368,12 +387,14 @@ def score_verification(findings: list[dict], ground_truth: list[dict],
                 if ground_truth and dists:
                     counts["incorrect"] += 1
                     counts["incorrect_rejection"] += 1
+                elif not gt_complete:
+                    counts["unresolved"] += 1
                 else:
                     counts["correct"] += 1
                     counts["correct_rejection"] += 1
         elif abstained:
             counts["abstentions"] += 1
-            if not ground_truth:
+            if not ground_truth and gt_complete:
                 counts["correct_abstention"] += 1
             else:
                 counts["unresolved"] += 1

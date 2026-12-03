@@ -22,18 +22,20 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from coderaven.audit.findings import excerpt
+from coderaven.repo.languages import physical_lines
+from coderaven.core.security import sanitize_for_prompt
 
 log = logging.getLogger("coderaven.verification.investigation")
 
-PACK_VERSION = "investigation-pack-v1"
+PACK_VERSION = "investigation-pack-v2"
 
 
 @dataclass
 class InvestigationPack:
     finding_uid: str
     sections: list[dict] = field(default_factory=list)
-    delivered_chars: int = 0
+    delivered_chars: int = field(default=0, init=False)
+    _delivery: list[dict] = field(default_factory=list, init=False, repr=False)
 
     def add(self, title: str, content: str, *, path: str | None = None,
             lines: tuple[int, int] | None = None, complete: bool = True) -> None:
@@ -42,39 +44,51 @@ class InvestigationPack:
         self.sections.append({"title": title, "path": path,
                               "lines": list(lines) if lines else None,
                               "complete": complete, "content": content})
-        self.delivered_chars += len(content)
 
     def render(self, max_chars: int = 24000) -> str:
-        """Render the pack for a verifier prompt, truncated honestly: a cut
-        section is marked partial, never presented as complete."""
+        """Render and record only evidence present in this exact prompt text."""
+        self._delivery = []
+        self.delivered_chars = 0
         parts = []
         budget = max_chars
-        for s in self.sections:
-            content = s["content"]
-            marker = ""
-            if len(content) > budget:
-                content = content[:max(0, budget)]
-                marker = " [TRUNCATED — not the complete section]"
-                s["complete"] = False
-            if not s.get("complete"):
-                marker = marker or " [PARTIAL — bounded delivery]"
-            header = f"### {s['title']}"
-            if s.get("path"):
-                rng = f" lines {s['lines'][0]}-{s['lines'][1]}" if s.get("lines") else ""
-                header += f" ({s['path']}{rng})"
-            parts.append(header + marker + "\n" + content)
-            budget -= len(content)
-            if budget <= 0:
-                break
-        return "\n\n".join(parts)
+        for section in self.sections:
+            title, path, lines = section["title"], section["path"], section["lines"]
+            raw = section["content"]
+            content = sanitize_for_prompt(raw, len(raw))
+            if not content.strip():
+                continue
+            header = sanitize_for_prompt(title, len(title))
+            label = f"### {header}"
+            safe_path = sanitize_for_prompt(path, len(path)) if path else None
+            if safe_path:
+                label += f" ({safe_path})"
+            separator = "\n\n" if parts else ""
+            header = label
+            if safe_path and lines:
+                header = f"{label[:-1]} lines {lines[0]}-{lines[1]})"
+            complete = section["complete"] and raw == content
+            marker = "" if complete else " [PARTIAL — bounded or transformed delivery]"
+            prefix = separator + header + marker + "\n"
+            if len(prefix) + len(content) > budget:
+                complete = False
+                lines = None
+                prefix = separator + label + " [TRUNCATED — partial section]\n"
+                content = content[:max(0, budget - len(prefix))]
+                if not content.strip():
+                    break
+            parts.append(prefix + content)
+            budget -= len(prefix) + len(content)
+            self.delivered_chars += len(content)
+            self._delivery.append({"title": title, "path": path,
+                                   "lines": list(lines) if lines else None,
+                                   "complete": complete, "content_chars": len(content)})
+        return "".join(parts)
 
     def manifest(self) -> dict:
-        return {"version": PACK_VERSION,
-                "finding_uid": self.finding_uid,
+        return {"version": PACK_VERSION, "finding_uid": self.finding_uid,
                 "delivered_chars": self.delivered_chars,
-                "sections": [{"title": s["title"], "path": s["path"],
-                              "lines": s["lines"], "complete": s["complete"]}
-                             for s in self.sections]}
+                "sections": [{**section, "lines": list(section["lines"]) if section["lines"] else None}
+                             for section in self._delivery]}
 
 
 def build_investigation_pack(snapshot_service, db, snapshot_id: int,
@@ -87,14 +101,27 @@ def build_investigation_pack(snapshot_service, db, snapshot_id: int,
         source = snapshot_service.file_content(snapshot_id, file_path)
     except (FileNotFoundError, OSError, ValueError):
         return pack
-    lines = source.splitlines()
+    lines = physical_lines(source)
     ls = int(finding.get("line_start") or 1)
     le = int(finding.get("line_end") or ls)
     # 1. exact affected source with context
-    pack.add("Affected source (cited range ± 10 lines)",
-             excerpt(source, ls, le, context=10, max_chars=6000),
-             path=file_path, lines=(max(1, ls - 10), min(len(lines), le + 10)),
-             complete=(le - ls + 21) >= (le - ls + 1) and True)
+    lo, hi = max(1, ls - 10), min(len(lines), le + 10)
+    numbered = []
+    size = 0
+    for line_number in range(lo, hi + 1):
+        prefix = f"{line_number:>5}| "
+        line = lines[line_number - 1]
+        size += len(prefix) + len(line) + bool(numbered)
+        if size > 6000:
+            if not numbered:
+                pack.add("Affected source (cited range ± 10 lines)",
+                         prefix + line[:6000 - len(prefix)], path=file_path, complete=False)
+            break
+        numbered.append(prefix + line)
+    if numbered:
+        pack.add("Affected source (cited range ± 10 lines)",
+                 "\n".join(numbered), path=file_path, lines=(lo, lo + len(numbered) - 1),
+                 complete=len(numbered) == hi - lo + 1)
     # 2. enclosing function + sibling definitions (signatures)
     enclosing = None
     try:
@@ -109,7 +136,7 @@ def build_investigation_pack(snapshot_service, db, snapshot_id: int,
         enclosing = None
     if enclosing and enclosing.get("line_start") and enclosing.get("line_end"):
         lo, hi = int(enclosing["line_start"]), int(enclosing["line_end"])
-        hi = min(hi, lo + 160)
+        hi = min(hi, lo + 160, len(lines))
         pack.add(f"Enclosing {enclosing['kind']} {enclosing.get('qualified_name') or enclosing['name']} "
                  f"(full body)" + (" [TRUNCATED]" if hi < int(enclosing["line_end"]) else ""),
                  "\n".join(lines[lo - 1:hi]),
@@ -175,7 +202,8 @@ def build_investigation_pack(snapshot_service, db, snapshot_id: int,
             try:
                 content = snapshot_service.file_content(snapshot_id, tp,
                                                         max_bytes=max_bytes_per_file)
-                pack.add(f"Related test file {tp}", content, path=tp)
+                pack.add(f"Related test file {tp}", content, path=tp,
+                         complete=snapshot_service.file_size(snapshot_id, tp) <= max_bytes_per_file)
             except (FileNotFoundError, OSError):
                 continue
     except Exception:
@@ -190,7 +218,8 @@ def build_investigation_pack(snapshot_service, db, snapshot_id: int,
             try:
                 content = snapshot_service.file_content(snapshot_id, m,
                                                         max_bytes=2500)
-                pack.add(f"Dependency manifest {m}", content, path=m)
+                pack.add(f"Dependency manifest {m}", content, path=m,
+                         complete=snapshot_service.file_size(snapshot_id, m) <= 2500)
             except (FileNotFoundError, OSError):
                 continue
     except Exception:

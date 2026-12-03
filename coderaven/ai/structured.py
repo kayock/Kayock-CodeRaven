@@ -68,13 +68,48 @@ def extract_json_block(text: str) -> str | None:
                         return src[start:i + 1]
         return None
 
-    walked = _walk(text)
-    if walked:
+    # IR-025 (1.1.17): the walk used to try '{' FIRST, so a response whose
+    # payload is an ARRAY was truncated to its first element — every
+    # sibling element was silently discarded. Both opener walks are now
+    # computed and the LONGEST parseable candidate wins (arrays keep all
+    # elements; objects still win when the array walk only caught a
+    # fragment).
+    candidates: list[str] = []
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start = text.find(opener)
+        if start == -1:
+            continue
+        depth = 0
+        in_str = False
+        esc = False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0:
+                    candidates.append(text[start:i + 1])
+                    break
+    parseable = []
+    for cand in candidates:
         try:
-            json.loads(walked)
-            return walked
+            json.loads(cand)
+            parseable.append(cand)
         except json.JSONDecodeError:
-            pass
+            continue
+    if parseable:
+        return max(parseable, key=len)
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end > start:
@@ -83,7 +118,8 @@ def extract_json_block(text: str) -> str | None:
     end = text.rfind("]")
     if start != -1 and end > start:
         return text[start:end + 1]
-    return walked
+    # last resort: the first balanced walk (as 1.1.16's fallback did)
+    return candidates[0] if candidates else None
 
 
 def _escape_inner_quotes(candidate: str) -> str:
@@ -138,30 +174,38 @@ def _escape_inner_quotes(candidate: str) -> str:
 
 
 def repair_json(candidate: str) -> str | None:
-    """Deterministic repairs: trailing commas, smart quotes, inner quotes, single quotes."""
-    fixed = candidate.replace("\u201c", '"').replace("\u201d", '"').replace("\u2019", "'")
-    fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
-    # strip line comments
-    fixed = re.sub(r"^\s*//.*$", "", fixed, flags=re.MULTILINE)
-    for variant in (fixed, _escape_inner_quotes(fixed)):
+    """Deterministic repairs: trailing commas, inner quotes, single quotes.
+
+    IR-026 (1.1.17): a candidate that ALREADY parses is returned
+    UNCHANGED — syntax repair must never modify string VALUES. 1.1.16
+    unconditionally rewrote smart quotes ("\u201c" -> '"'), silently
+    altering evidence content such as quoted source code; raw unicode
+    quotes inside a JSON string are legal content, not syntax damage."""
+    try:
+        json.loads(candidate)
+        return candidate
+    except json.JSONDecodeError:
+        pass
+    # Lexical tokens protect complete JSON strings, including escapes.
+    # Apply punctuation and comma repairs only outside string tokens.
+    tokens = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*|,\s*(?=[}\]])', re.DOTALL)
+    for source in (candidate, _escape_inner_quotes(candidate)):
+        fixed = tokens.sub(lambda match: match[0] if match[0].startswith('"') else "", source)
         try:
-            json.loads(variant)
-            return variant
+            json.loads(fixed)
+            return fixed
         except json.JSONDecodeError:
             continue
-    # single-quoted keys/strings -> double quotes (best effort, ASCII only)
-    if not re.search(r':\s*"', fixed) and "'" in fixed:
-        swapped = fixed.replace("'", '"')
-        try:
-            json.loads(swapped)
-            return swapped
-        except json.JSONDecodeError:
-            escaped = _escape_inner_quotes(swapped)
-            try:
-                json.loads(escaped)
-                return escaped
-            except json.JSONDecodeError:
-                return None
+    # Python-style quoted containers are accepted only when the literal
+    # parser can identify their values without rewriting their characters.
+    import ast
+
+    try:
+        value = ast.literal_eval(candidate)
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        pass
     return None
 
 
@@ -335,7 +379,10 @@ def reliability_stats(db, *, job_id: int | None = None,
     first = counts.get("first_pass", 0)
     recovered = counts.get("recovered", 0)
     failed = counts.get("failed", 0)
-    tokens = sum(r["tokens"] for r in rows)
+    # IR-027 (1.1.17): recovery-token totals come from rows that actually
+    # consumed RECOVERY budget (recovered/failed) — first_pass rows carry
+    # no extra tokens by construction, and 1.1.16 summed every outcome.
+    tokens = sum(r["tokens"] for r in rows if r["outcome"] in ("recovered", "failed"))
     valid = first + recovered
     return {"events": total,
             "first_pass": first,
@@ -381,11 +428,24 @@ async def request_structured[T: BaseModel](agent, messages: list, schema: type[T
             else:
                 response, _u = await agent.complete(msgs)
         except Exception as exc:
+            from coderaven.ai.base import RequestBudgetExceeded
+            if isinstance(exc, RequestBudgetExceeded):
+                # CR-H: a retry whose appended correction messages would push
+                # the request past the enforced budget is REFUSED — recorded
+                # and re-raised so the unit of work fails honestly (nothing
+                # is marked examined; recovery can retry it later).
+                meta["outcome"] = "failed_budget_guard"
+                meta["stage_errors"].append("retry refused: " + str(exc))
             meta["provider_error"] = str(exc)
             raise
         text = (response.content or "")
         meta["raw_responses"].append(text[:2000])
-        meta["extra_tokens"] += int(response.completion_tokens or 0)
+        # IR-027 (1.1.17): "extra" tokens are the cost of RECOVERY —
+        # attempt 0's completion tokens are the base cost of the request,
+        # not extra. 1.1.16 counted them, inflating extra_recovery_tokens
+        # for every first-pass success.
+        if attempt > 0:
+            meta["extra_tokens"] += int(response.completion_tokens or 0)
         data = parse_structured(text)
         if data is None:
             last_error = "response was not parseable JSON"

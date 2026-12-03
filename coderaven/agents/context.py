@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from coderaven.repo.languages import physical_line_count, physical_lines
 from coderaven.ai.base import Message, estimate_tokens
 from coderaven.core.security import sanitize_for_prompt
 from coderaven.repo.snapshot import SnapshotService
@@ -38,6 +39,14 @@ class FileSlice:
     content: str
     total_lines: int
     truncated: bool = False
+    # CR-H: fragment provenance for within-line segmentation of extremely
+    # long source lines (fragment k of n covering chars [frag_start, frag_end)
+    # of line frag_line). A fragment is ALWAYS a partial excerpt.
+    frag_line: int | None = None
+    frag_start: int | None = None
+    frag_end: int | None = None
+    frag_index: int | None = None
+    frag_count: int | None = None
 
     @property
     def fully_included(self) -> bool:
@@ -75,7 +84,7 @@ class BatchAccounting:
 
     @property
     def complete(self) -> bool:
-        return not self.omitted_item_ids
+        return not self.omitted_item_ids and self.total_groups == self.materialized_groups
 
 
 @dataclass
@@ -127,13 +136,29 @@ class ContextBuilder:
 
         items: list[dict] = []
         seq = 0
+        # IR-044 (1.1.17): an unreadable MANDATORY source file used to
+        # VANISH from the work plan (bare continue) — the role's contract
+        # then pretended the file never existed, with no omission record.
+        # Unreadable files stay in the contract as explicit omissions.
+        omissions: list[dict] = []
+        self.last_omissions = omissions
         for path in target_paths:
             try:
                 content = self.snap.file_content(snapshot_id, path)
-            except (FileNotFoundError, OSError):
+            except (FileNotFoundError, OSError) as exc:
+                omissions.append({"path": path,
+                                  "reason": f"{type(exc).__name__}: {exc}"})
+                items.append({"id": f"w{seq}", "path": path, "start": 1,
+                              "end": 0, "total": 0, "complete": False,
+                              "est_tokens": 0, "omitted": True,
+                              "omit_reason": f"{type(exc).__name__}: {exc}"})
+                seq += 1
+                log.warning("work plan: mandatory source %s unreadable "
+                            "(%s) — recorded as an omission, not dropped",
+                            path, exc)
                 continue
             # trailing newline does not start a new line (CR-016 range accuracy)
-            total_lines = content.count("\n") + (0 if content.endswith("\n") else 1)
+            total_lines = physical_line_count(content)
             est = estimate_tokens(content) + 60
             if est <= item_budget:
                 items.append({"id": f"w{seq}", "path": path, "start": 1,
@@ -142,14 +167,22 @@ class ContextBuilder:
                 seq += 1
                 continue
             # line-aware chunking through the WHOLE file (CR-017)
-            lines = content.splitlines(keepends=True)
+            lines = physical_lines(content, keepends=True)
             chunk_lines = max(20, int(chunk_chars / 64))   # ~64 chars/line avg
             start = 0
             while start < total_lines:
                 end = min(total_lines, start + chunk_lines)
                 slice_text = "".join(lines[start:end])
-                # widen to not split a line mid-way (keepends guarantees lines)
+                # IR-045 (1.1.17): the chars/64 average under-counts files
+                # with long lines — a window built from it could exceed the
+                # item's OWN token budget. Shrink the window until the
+                # estimate fits (single over-budget LINES keep their own
+                # segment and stay subject to the submission gate).
                 est = estimate_tokens(slice_text) + 60
+                while est > item_budget and (end - start) > 1:
+                    end = start + max(1, (end - start) // 2)
+                    slice_text = "".join(lines[start:end])
+                    est = estimate_tokens(slice_text) + 60
                 items.append({"id": f"w{seq}", "path": path, "start": start + 1,
                               "end": end, "total": total_lines,
                               "complete": False, "est_tokens": est})
@@ -160,18 +193,130 @@ class ContextBuilder:
         return items
 
     @staticmethod
+    def split_oversized_item(item: dict, item_budget: int) -> list[dict]:
+        """CR-A: split a work item whose token estimate exceeds the batch
+        budget into bounded line-range segments.
+
+        Provenance is preserved: every segment keeps the item's path and the
+        file's total line count, covers a disjoint sub-range of the original
+        range, and is marked ``complete=False`` (a partial excerpt can never
+        claim full inspection — CR-016). The union of segment ranges covers
+        the original range exactly: NO source content is discarded and
+        nothing is silently omitted. Estimates are proportional to the
+        original measurement, so segments stay bounded even for very large
+        single functions (a function larger than one segment is split at a
+        line boundary — safe, though not ideal; callers may supply
+        symbol-aware splitting via group_items' ``split_fn``)."""
+        start, end = item["start"], item["end"]
+        span = max(1, end - start + 1)
+        tok_per_line = max(0.1, item["est_tokens"] / span)
+        # CR-A: reserve each segment's own delivery overhead (~60 tokens for
+        # the file header/footer framing) INSIDE the budget, so a full
+        # segment's estimate cannot exceed the budget
+        max_lines = max(20, int((item_budget - 60) / tok_per_line))
+        # CR-H: when even ONE line cannot fit the budget (extremely long
+        # source line), segment WITHIN the line into character fragments;
+        # every fragment keeps full path/line/char provenance.
+        if (item_budget - 60) < tok_per_line:
+            return ContextBuilder._fragment_line(item, item_budget, start, end)
+        segments: list[dict] = []
+        seg_start = start
+        idx = 0
+        while seg_start <= end:
+            seg_end = min(end, seg_start + max_lines - 1)
+            lines_n = seg_end - seg_start + 1
+            segments.append({
+                "id": f"{item['id']}p{idx}", "path": item["path"],
+                "start": seg_start, "end": seg_end,
+                "total": item["total"], "complete": False,
+                "est_tokens": int(lines_n * tok_per_line) + 60,
+                "parent_item": item["id"],
+            })
+            idx += 1
+            seg_start = seg_end + 1
+        return segments
+
+    @staticmethod
+    def _fragment_line(item: dict, item_budget: int, start: int, end: int,
+                       est_tokens: float | None = None,
+                       line_texts: list[str] | None = None) -> list[dict]:
+        """CR-H fragment segmentation, REPAIRED by CR-125.
+
+        When actual line texts are supplied, fragments tile the REAL line
+        length: the last fragment is short, empty content is never
+        fabricated, and every fragment's estimate comes from its actual
+        character count — re-splitting therefore shrinks monotonically or
+        produces a single same-range fragment (which the caller defers).
+        Without content the estimate path is unchanged, but fragment
+        ranges still never exceed the estimated line length, so repeated
+        segmentation can no longer manufacture endless same-size empty
+        fragments (the Job 66 amplifier)."""
+        per_line_tokens = est_tokens if est_tokens is not None else item["est_tokens"]
+        tok_per_line = max(0.1, per_line_tokens / max(1, end - start + 1))
+        chars_per_token = 4.0
+        frag_chars = max(16, int((item_budget - 60) * chars_per_token))
+        segments: list[dict] = []
+        idx = 0
+        for offset, line_no in enumerate(range(start, end + 1)):
+            lt = (line_texts[offset]
+                  if line_texts and offset < len(line_texts) else None)
+            if lt is not None:
+                total_chars = len(lt)
+                n_frags = max(1, -(-total_chars // frag_chars))
+            else:
+                # estimate-only path (no snapshot access): bounds fragment
+                # count by the ESTIMATED line length so ranges never
+                # overshoot into phantom content
+                total_chars = max(1, int(tok_per_line * chars_per_token))
+                n_frags = max(1, -(-total_chars // frag_chars))
+            for k in range(n_frags):
+                a = k * frag_chars
+                b = min(total_chars, (k + 1) * frag_chars)
+                seg_tokens = (b - a) / chars_per_token if lt is not None \
+                    else min(frag_chars, total_chars - a) / chars_per_token
+                segments.append({
+                    "id": f"{item['id']}f{idx}", "path": item["path"],
+                    "start": line_no, "end": line_no,
+                    "total": item["total"], "complete": False,
+                    "est_tokens": int(seg_tokens) + 60,
+                    "parent_item": item["id"],
+                    # CR-143: lineage attempt counter inherited
+                    "split_attempts": item.get("split_attempts", 0),
+                    "frag_line": line_no, "frag_start": a, "frag_end": b,
+                    "frag_index": k + 1, "frag_count": n_frags,
+                    "orig_line_start": item["start"],
+                    "orig_line_end": item["end"],
+                })
+                idx += 1
+        return segments
+
+    @staticmethod
     def group_items(items: list[dict], item_budget: int,
-                    max_items: int = 64) -> list[list[dict]]:
-        """Group whole-file items greedily by token budget; chunks of the same
+                    max_items: int = 64,
+                    split_fn=None) -> list[list[dict]]:
+        """Group work items greedily by token budget; chunks of the same
         file stay consecutive. No cap silently drops items — the caller must
-        process every group (CR-018)."""
+        process every group (CR-018).
+
+        CR-A: an item whose estimate exceeds ``item_budget`` is SPLIT into
+        bounded segments (symbol-aware when ``split_fn`` is supplied,
+        line-proportional otherwise) instead of being passed through as a
+        single oversized group that busts the calculated request budget."""
         groups: list[list[dict]] = []
         current: list[dict] = []
         used = 0
         for item in items:
             est = item["est_tokens"]
             if est > item_budget:
-                groups.append([item])
+                segments = (split_fn(item, item_budget) if split_fn
+                            else ContextBuilder.split_oversized_item(item, item_budget))
+                # segments of one oversized item stay together in their own
+                # groups so same-file chunks remain consecutive
+                for segment in segments:
+                    if current:
+                        groups.append(current)
+                        current, used = [], 0
+                    groups.append([segment])
                 continue
             if used + est > item_budget or len(current) >= max_items:
                 if current:
@@ -203,29 +348,44 @@ class ContextBuilder:
                                       context_reserve=context_reserve)
         budget_tokens = int(model_context * (1.0 - context_reserve))
         groups = self.group_items(items, max(800, budget_tokens - 1400))
-        omitted = groups[max_batches:] if max_batches is not None else []
+        omitted = [it for group in groups[max_batches:] for it in group] if max_batches is not None else []
         batches: list[Batch] = []
+        content_cache: dict[str, str] = {}
         for group in groups[:max_batches if max_batches is not None else None]:
             batch = Batch()
             for item in group:
-                try:
-                    content = self.snap.file_content(snapshot_id, item["path"])
-                except (FileNotFoundError, OSError):
+                if item.get("omitted"):
+                    omitted.append(item)
                     continue
-                lines = content.splitlines(keepends=True)
+                try:
+                    path = item["path"]
+                    if path not in content_cache:
+                        content_cache[path] = self.snap.file_content(snapshot_id,
+                                                                     path)
+                    content = content_cache[path]
+                except (FileNotFoundError, OSError):
+                    omitted.append(item)
+                    continue
+                lines = physical_lines(content, keepends=True)
                 slice_text = "".join(lines[item["start"] - 1:item["end"]])
-                truncated = item["end"] < item["total"] or item["start"] > 1
-                slice_lines = slice_text.count("\n") + (0 if slice_text.endswith("\n") or not slice_text else 1)
+                # CR-182: total_lines is the file's REAL extent (the content
+                # is already in hand) — the plan's declared total is an
+                # estimate and overstated the real length, which made
+                # fully_included False for complete whole-file deliveries
+                # and blocked honest completion crediting.
+                real_total = len(lines)
+                truncated = item["end"] < real_total or item["start"] > 1
+                slice_lines = physical_line_count(slice_text)
                 batch.files.append(FileSlice(
                     item["path"], item["start"], item["start"] + slice_lines - 1,
                     sanitize_for_prompt(slice_text, len(slice_text) + 10),
-                    item["total"], truncated=truncated))
+                    real_total, truncated=truncated))
             if batch.files:
                 batches.append(batch)
         accounting = BatchAccounting(
             total_groups=len(groups), materialized_groups=len(batches),
-            omitted_item_ids=[it["id"] for g in omitted for it in g],
-            omitted_paths=sorted({it["path"] for g in omitted for it in g}))
+            omitted_item_ids=[it["id"] for it in omitted],
+            omitted_paths=sorted({it["path"] for it in omitted}))
         return BatchSet(batches=batches, accounting=accounting)
 
     def assemble_group(self, snapshot_id: int, group: list[dict],
@@ -236,23 +396,55 @@ class ContextBuilder:
         batch.preamble = (
             f"{extra_preamble}\n\nRepository standards & known false positives:\n{standards}\n\n"
             f"Dependency manifests:\n{manifests}\n")
+        line_cache: dict[str, list[str]] = {}
         for item in group:
             try:
-                content = self.snap.file_content(snapshot_id, item["path"])
+                path = item["path"]
+                if path not in line_cache:
+                    content = self.snap.file_content(snapshot_id, path)
+                    line_cache[path] = physical_lines(content, keepends=True)
+                lines = line_cache[path]
             except (FileNotFoundError, OSError):
                 continue
-            lines = content.splitlines(keepends=True)
+            if item.get("frag_line") is not None:
+                # CR-H: within-line fragment delivery with explicit provenance
+                fl = item["frag_line"]
+                line_text = lines[fl - 1] if 0 < fl <= len(lines) else ""
+                seg = line_text[item["frag_start"]:item["frag_end"]]
+                provenance = (
+                    f"[FRAGMENT {item['frag_index']}/{item['frag_count']} of line "
+                    f"{fl} (chars {item['frag_start']}-{item['frag_end']}) of "
+                    f"{item['path']} lines {item.get('orig_line_start', fl)}-"
+                    f"{item.get('orig_line_end', fl)} — PARTIAL excerpt, never "
+                    "complete inspection]\n")
+                slice_text = provenance + seg
+                batch.files.append(FileSlice(
+                    path=item["path"], start_line=fl, end_line=fl,
+                    content=sanitize_for_prompt(slice_text, len(slice_text) + 10),
+                    total_lines=len(lines), truncated=True,
+                    frag_line=fl, frag_start=item["frag_start"],
+                    frag_end=item["frag_end"], frag_index=item["frag_index"],
+                    frag_count=item["frag_count"]))
+                continue
             slice_text = "".join(lines[item["start"] - 1:item["end"]])
             # CR-016: end_line is the last line ACTUALLY delivered
-            delivered_lines = slice_text.count("\n")
-            if slice_text and not slice_text.endswith("\n"):
-                delivered_lines += 1
-            truncated = (item["start"] > 1) or (item["end"] < item["total"])
+            delivered_lines = physical_line_count(slice_text)
+            # CR-182: truncation and extent judged against the REAL file
+            # (the content is already read) — not the plan's estimate
+            real_total2 = len(lines)
+            truncated = (item["start"] > 1) or (item["end"] < real_total2)
             batch.files.append(FileSlice(
                 path=item["path"], start_line=item["start"],
-                end_line=item["start"] + max(0, delivered_lines - 1) if delivered_lines else item["start"],
+                end_line=item["start"] + delivered_lines - 1,
                 content=sanitize_for_prompt(slice_text, len(slice_text) + 10),
-                total_lines=item["total"], truncated=truncated))
+                total_lines=real_total2, truncated=truncated))
+        # CR-A: honest request-size accounting — preamble + delivered file
+        # content, excluding the output reservation. The orchestrator's
+        # submission gate compares this against the calculated prefill
+        # budget BEFORE the provider is called.
+        batch.estimated_tokens = (estimate_tokens(batch.preamble or "")
+                                  + sum(estimate_tokens(fs.content) + 40
+                                        for fs in batch.files))
         return batch
 
     # ------------------------------------------------------------- fragments
@@ -271,16 +463,40 @@ class ContextBuilder:
             ctx = retriever.build_focused_context(
                 query=query, affected=affected, token_budget=token_budget,
                 include_graph=include_graph)
+            # CA-Q3: honesty fix. The retrieval manifest is authoritative:
+            # a section the manifest marks "not delivered" is NOT emitted;
+            # a section emitted only as an excerpt is explicitly marked
+            # PARTIAL; the token figure counts what is ACTUALLY included in
+            # the prompt, not what the retriever intended to deliver.
             parts = ["=== FOCUSED EVIDENCE (retrieval — NOT completed inspection) ==="]
+            delivered_map = {(d["path"], d.get("start_line")): d
+                             for d in ctx.get("delivered_ranges", [])}
+            emitted_tokens = 0
             for s in ctx["sections"]:
+                d = delivered_map.get((s["path"], s.get("start_line")))
+                if d is not None and not d.get("end_line"):
+                    # manifest: budget exhausted — never delivered; do not
+                    # present content that the manifest excludes
+                    continue
+                # CR-164: the retriever's delivery manifest is the single
+                # authority — sections arrive EXACTLY budgeted (the
+                # 1.1.11 separate char cap re-truncated full content and
+                # desynchronized manifest and prompt). Never silently
+                # re-truncate here; never mark omitted evidence delivered.
+                emitted = s.get("content", "")
+                partial = (not s["complete"]) or (
+                    d is not None and not d.get("complete", False))
                 rng = (f" lines {s['start_line']}-{s['end_line']}"
                        if s["end_line"] else "")
-                flag = "" if s["complete"] else " [PARTIAL]"
+                flag = (" [PARTIAL — excerpt; the full range was NOT "
+                        "delivered]" if partial else "")
                 parts.append(f"--- {s['path']}{rng}{flag} ---")
-                parts.append(s["content"][:4000])
+                parts.append(emitted)
+                emitted_tokens += estimate_tokens(emitted)
             parts.append(f"=== delivered ranges: "
-                         f"{ctx['delivered_ranges']} (budget "
-                         f"{ctx['delivered_tokens']}/{ctx['budget_tokens']} tokens) ===")
+                         f"{ctx['delivered_ranges']} (retrieval budget "
+                         f"{ctx['budget_tokens']} tokens; {emitted_tokens} "
+                         "tokens ACTUALLY emitted above) ===")
             return "\n".join(parts)
         except Exception as exc:
             log.warning("focused evidence retrieval failed: %s", exc)

@@ -311,7 +311,7 @@ class TestExecutionBinding:
 
 # --------------------------------------------------------------------- CR-058
 class TestArtifactIntegrity:
-    def test_arbitrary_host_path_rejected(self, ctx, sample_repo):
+    def test_arbitrary_host_path_rejected(self, ctx, sample_repo, tmp_path):
         """(1.0.4: Path.exists() sufficed) — an artifact outside the runner's
         manifest/managed directory is unowned and rejected (CR-058)."""
         from tests.cr_helpers import save_spec, make_plan, claim_plan
@@ -321,7 +321,7 @@ class TestArtifactIntegrity:
         spec_id, spec_hash, _ = save_spec(ctx, fid, _spec(exit_assert=True), "approver")
         plan_id = make_plan(ctx, fid, finding, spec_id, spec_hash, "python app/main.py")
         claim_plan(ctx, plan_id)
-        host_file = Path("/tmp") / f"unowned-{time.time()}.log"
+        host_file = tmp_path / f"unowned-{time.time()}.log"
         host_file.write_text("KeyError: 'config'")
         run_dir = Path(ctx.test_runner.work_dir) / f"evtest-{time.time() * 1e6}"
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -378,7 +378,11 @@ class TestArtifactIntegrity:
         result.snapshot_id = 1
         result.runner_id = "coderaven.sandbox"
         result.artifact_hashes_json = runner._record_artifacts(run_dir, [str(real)], False)
-        run_id = runner.persist(1, result, snapshot_id=1)
+        # CR-189 (order hygiene): the target job row must exist — the test
+        # previously assumed job id 1 from whichever earlier test created
+        # it, which under shuffled order may not have happened yet.
+        _job = _mk_job(ctx, sample_repo)
+        run_id = runner.persist(_job, result, snapshot_id=1)
         row = ctx.db.query_one("SELECT * FROM test_runs WHERE id = ?", (run_id,))
         from coderaven.agents.evidence import _artifact_hash
         h, problem = _artifact_hash(row, "stdout_path")

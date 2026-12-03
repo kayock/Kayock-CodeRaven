@@ -1,6 +1,6 @@
 # Kayock CodeRaven
 
-**v1.1.5** — a local-first, autonomous code auditing and release
+**v1.1.18** — a local-first, autonomous code auditing and release
 qualification platform. CodeRaven audits repositories with deterministic
 static analyzers and configurable AI agents, independently verifies every
 significant AI finding against the actual source, tracks real inspection
@@ -75,9 +75,55 @@ not be verified stays *suspected*, and a partial audit says so.
 - **Dashboard** — 19-section dark UI with live SSE progress, coverage
   matrix, verification center, and pause/resume/cancel/retry controls.
 
+## 1.1.18 on Ubuntu Station
+
+RC9 was installed on Ubuntu Station (Python 3.14.4) over an existing 1.1.9
+service. The operator database migrated from schema 33 to 35 and kept its
+repositories, jobs, and findings. Health reports `1.1.18` on
+`127.0.0.1:8420`, with the existing LAN proxy left on `10.0.0.202:8420`.
+
+Live checks on a disposable fixture (known defects plus clean controls),
+not a source audit:
+
+- Import, indexing, and the dependency graph (the fixture produced the
+  expected `app.py` → `pricing.py` and `app.py` → `store.py` edges).
+- Bandit completed in the sandbox and detected all four seeded defects
+  (SQL injection, shell injection, `eval`, hardcoded password). It also
+  reported the low-severity subprocess-import warning. It did not flag
+  the clean control or the parameterized query.
+- Sandboxed Ruff completed with zero findings. The snapshot has no Ruff
+  config, and the sandbox does not inherit the host `ruff.toml`, so the
+  host-only `S` rules are not selected.
+- Two agents ran on the configured Portable Ollama endpoint: Logic
+  Reviewer (`cr-debug-v3-3b`, partial) and Security Reviewer
+  (`cr-qwen-coder-7b`, failed on a 600s timeout). Verification calls used
+  `cr-qwen-coder-14b`. The audit recorded 38,919 prompt tokens and 41,220
+  completion tokens across 28 attempts (2 timeouts, 2 failures) in 3,264s.
+  Peak service RSS was about 110 MB.
+- Static recall on the four seeded defects was 1.0. AI output added
+  suspected findings, including false positives on `clean.py`, the
+  parameterized query, and a shell finding filed against `store.py`.
+  The seeded pricing sign error was not identified. No finding was
+  promoted to `verified_defect`. Deterministic checks did confirm
+  location and source evidence for the Bandit shell finding.
+- Reports downloaded in Markdown, HTML, JSON, CSV, SARIF, and PDF.
+- The deterministic v1 benchmark scored recall 0.3 (3 of 10) with 111
+  unmatched findings. Its three clean-control full scans had 0 false
+  positives.
+- Patch proposals for the SQL and shell findings were rejected because
+  the hunks had no file headers. Nothing was applied, and the fixture
+  was unchanged.
+- Cancellation of a running audit succeeded. Recovery of the completed
+  audit (9 remaining work items) resumed it, and a second cancel stopped
+  that resume.
+
+Automated upgrade scripts remain unqualified. This Station upgrade was
+manual. Pending specialist security assessment was not part of this
+installation and has not passed.
+
 ## Requirements
 
-- Python 3.11+ (3.12 recommended)
+- Python 3.12 or later
 - Git (optional: for git-based import and patch application)
 - An inference endpoint for AI features (Ollama is the easiest:
   <https://ollama.com>). Without one, CodeRaven still runs full

@@ -113,6 +113,20 @@ def grammar_available(grammar: str | None) -> bool:
         return False
 
 
+def physical_lines(source: str, *, keepends: bool = False) -> list[str]:
+    """Split on CR, LF or CRLF, preserving source bytes after decoding."""
+    from io import StringIO
+
+    with StringIO(source, newline="") as stream:
+        return list(stream) if keepends else [line.rstrip("\r\n") for line in stream]
+
+
+def physical_line_count(source: str) -> int:
+    """Count physical lines without inventing a line after a terminator."""
+    return (source.count("\n") + source.count("\r") - source.count("\r\n")
+            + bool(source and not source.endswith(("\r", "\n"))))
+
+
 def os_normalize(path: str) -> str:
     """Normalize to POSIX separators (canonical inside CodeRaven, works on Windows)."""
     return path.replace("\\", "/") if os.sep == "\\" else path

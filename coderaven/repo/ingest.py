@@ -92,7 +92,16 @@ def ingest_local(source_path: str, dest: Path, name: str) -> Path:
 def ingest_git(url: str, dest: Path, name: str, *, branch: str | None = None,
                tag: str | None = None, commit: str | None = None) -> Path:
     """Clone a git repository. Credentials must already be available in the
-    user's git credential helper or SSH agent; CodeRaven never handles them."""
+    user's git credential helper or SSH agent; CodeRaven never handles them.
+
+    P0.1: with no branch/tag supplied the clone checks out the remote's
+    DEFAULT HEAD. The 1.1.5 tree ran ``git clone --no-checkout`` and then
+    ``git checkout FETCH_HEAD`` — but ``FETCH_HEAD`` is written by ``git
+    fetch``, not reliably populated by clone, so a URL-only import failed
+    with ``pathspec 'FETCH_HEAD' did not match any file(s)``. We now let
+    clone perform its own default checkout (and pass ``--branch`` for an
+    explicit branch or tag); an explicit ``commit`` is honored afterwards
+    with a detached checkout."""
     url = validate_git_url(url)
     target = dest / name
     if target.exists():
@@ -100,15 +109,16 @@ def ingest_git(url: str, dest: Path, name: str, *, branch: str | None = None,
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="coderaven-clone-", dir=str(dest)))
     try:
-        args = ["clone", "--no-checkout", url, "repo"]
+        args = ["clone"]
         if branch or tag:
             args += ["--branch", branch or tag]
+        args += [url, "repo"]
         _run_git(args, cwd=tmp)
-        checkout = ["-C", "repo", "checkout", "FETCH_HEAD" if not (branch or tag) else (branch or tag)]
-        _run_git(checkout, cwd=tmp)
         if commit:
             _run_git(["-C", "repo", "checkout", "--detach", commit], cwd=tmp)
-        _run_git(["-C", "repo", "rev-parse", "HEAD"], cwd=tmp)
+        head = _run_git(["-C", "repo", "rev-parse", "HEAD"], cwd=tmp)
+        if not head.stdout.strip():
+            raise IngestError("git clone produced no HEAD revision")
         shutil.move(str(tmp / "repo"), str(target))
     except subprocess.CalledProcessError as exc:
         _cleanup(target)

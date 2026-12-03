@@ -17,7 +17,6 @@ This module implements the mandated, ordered flow and is regression-tested
   6. only then is the outer archive checksum computed.
 """
 import hashlib
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -95,15 +94,19 @@ def build_and_verify_release(tree: Path, version: str,
         extract = Path(td) / name
         with zipfile.ZipFile(zip_path) as zf:
             zf.extractall(extract.parent)
-        # 5. sha256sum -c against the extraction — ZERO failures required
-        proc = subprocess.run(["sha256sum", "-c", MANIFEST_NAME],
-                              cwd=extract, capture_output=True, text=True)
-        for line in (proc.stdout or "").splitlines():
-            if line.endswith(": FAILED") or "FAILED open or read" in line:
-                failures.append(line.strip())
-        if proc.returncode != 0 and not failures:
-            failures.append(f"sha256sum -c exited {proc.returncode}: "
-                            f"{(proc.stderr or '')[:400]}")
+        # 5. Verify every byte from the fresh extraction in-process.  The
+        # previous unconditional `sha256sum` subprocess made release
+        # packaging impossible on Windows even though hashlib is already the
+        # authority used to create the manifest.  Linux qualification still
+        # performs an independent `sha256sum -c` check as defense in depth.
+        for rel, expected in sorted(manifest.items()):
+            candidate = extract / rel
+            if not candidate.is_file():
+                failures.append(f"{rel}: FAILED open or read")
+                continue
+            actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            if actual != expected:
+                failures.append(f"{rel}: FAILED")
     # 6. the caller computes the outer checksum ONLY after zero failures
     return zip_path, failures
 

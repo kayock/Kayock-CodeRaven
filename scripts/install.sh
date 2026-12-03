@@ -17,15 +17,20 @@ if ! command -v "$PYTHON" >/dev/null 2>&1; then
   exit 1
 fi
 
-"$PYTHON" - <<'PY' || { echo "ERROR: Python 3.11+ required" >&2; exit 1; }
+"$PYTHON" - <<'PY' || { echo "ERROR: Python 3.12+ required" >&2; exit 1; }
 import sys
-raise SystemExit(0 if sys.version_info >= (3, 11) else 1)
+raise SystemExit(0 if sys.version_info >= (3, 12) else 1)
 PY
 
 if [ ! -d "$VENV" ]; then
   echo "== creating virtual environment =="
   "$PYTHON" -m venv "$VENV"
 fi
+
+"$VENV/bin/python" -c 'import sys; raise SystemExit(sys.version_info < (3, 12))' || {
+  echo "ERROR: the existing virtual environment must use Python 3.12 or later" >&2
+  exit 1
+}
 
 # shellcheck disable=SC1091
 source "$VENV/bin/activate"

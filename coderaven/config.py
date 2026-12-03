@@ -46,6 +46,11 @@ class AIProviderConfig:
     proxy: str | None = None            # CR-043: explicit proxy URL; env proxies are NEVER inherited
     classification_model: str | None = None  # CR-106: optional SAME-PROVIDER model for classification/ack tasks; routing never changes provider
     specialist_models: dict = field(default_factory=dict)  # role/task -> same-provider model id; routing never changes provider
+    # P3.1: how long Ollama keeps the model resident after a call ("5m", "0"
+    # to unload immediately). 1.1.5 hardcoded 0, forcing a disk reload of the
+    # weights between every sequential specialist in one job. RAM policy is
+    # still the operator's choice — set "0" to restore unload-after-call.
+    keep_alive: str | None = "5m"
 
 
 @dataclass
@@ -71,6 +76,14 @@ class AuditConfig:
     graph_context: bool = False          # CR-117: graph-assisted retrieval channel (independent of lexical retrieval)
     verification_mode: str = "focused"   # focused (investigation pack + critique) | flat (plain prompt)
     merge_strategy: str = "layered"      # layered conservative merge | legacy (exact-key only)
+    # 1.1.6 inference-reliability controls (P0.3/P0.4/P1.6/Phase 3). None of
+    # these shrink the configured context length, timeout or generation
+    # budget — they size the per-batch PROMPT so prefill + generation fit
+    # inside the per-request timeout at a disclosed (or measured) pace.
+    batch_time_margin_sec: float = 90.0      # wall-clock headroom per request
+    assumed_gen_tok_s: float = 8.0           # conservative generation pace until measured
+    assumed_prefill_tok_s: float = 60.0      # conservative prefill pace
+    failed_inference_budget_sec: float = 1800.0  # max cumulative failed-inference wall time per role before the remaining batches are left PENDING (0 = unlimited)
 
 
 @dataclass

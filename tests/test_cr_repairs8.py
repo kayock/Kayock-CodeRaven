@@ -16,6 +16,12 @@ from pathlib import Path
 
 import pytest
 
+import shutil as _shutil
+
+_requires_bandit = pytest.mark.skipif(
+    _shutil.which('bandit') is None,
+    reason="optional analyzer 'bandit' not installed — the test requires a REAL analyzer run (CR-183 honest 'unavailable' disclosure is covered separately)")
+
 from tests.cr_helpers import save_spec, V2
 from tests.test_cr_repairs5 import _mk_finding, _mk_job  # noqa: F401
 
@@ -31,6 +37,7 @@ def _no_containment(monkeypatch):
 
 
 # --------------------------------------------------------------------- CR-086
+@_requires_bandit
 class TestAnalyzerContainment:
     def test_external_analyzers_fail_closed_without_containment(
             self, ctx, sample_repo, monkeypatch):

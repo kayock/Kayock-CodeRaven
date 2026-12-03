@@ -1,0 +1,8 @@
+Target: kayoc@10.0.0.45
+Connectivity: host reachable
+Command mode: BatchMode=yes, ConnectTimeout=10, existing authentication only
+Result: Permission denied (publickey,password).
+
+No remote files or settings were modified. Native Linux qualification remains
+blocked until an accepted SSH identity or interactive authentication is made
+available.

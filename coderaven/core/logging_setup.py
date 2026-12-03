@@ -5,6 +5,9 @@ import logging
 import re
 import sys
 from pathlib import Path
+from threading import RLock
+
+_RECONFIGURE = RLock()
 
 # Patterns redacted from every log record and every exported report.
 REDACTION_PATTERNS = [
@@ -33,26 +36,49 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class _ManagedFileHandler(logging.FileHandler):
+    def emit(self, record):
+        # A writer can have retained the previous handler list. The
+        # stream in that list still emits. Forward its file record to the
+        # current file handler without reopening the retired descriptor.
+        if not self._closed:
+            super().emit(record)
+        else:
+            current = next((h for h in logging.getLogger().handlers
+                            if isinstance(h, _ManagedFileHandler) and h is not self), None)
+            if current is not None:
+                current.handle(record)
+
+
 def setup_logging(level: str = "INFO", log_file: str | None = None) -> None:
     fmt = logging.Formatter(
         "%(asctime)s %(levelname)-7s %(name)s :: %(message)s", "%Y-%m-%d %H:%M:%S"
     )
     root = logging.getLogger()
-    root.setLevel(getattr(logging, level.upper(), logging.INFO))
-    for h in list(root.handlers):
-        root.removeHandler(h)
+
     stream = logging.StreamHandler(sys.stderr)
     stream.setFormatter(fmt)
     stream.addFilter(RedactingFilter())
-    root.addHandler(stream)
+    replacement = [stream]
+    failure = False
     if log_file:
         try:
             Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-            fh = logging.FileHandler(log_file, encoding="utf-8")
+            fh = _ManagedFileHandler(log_file, encoding="utf-8")
             fh.setFormatter(fmt)
             fh.addFilter(RedactingFilter())
-            root.addHandler(fh)
+            replacement.append(fh)
         except OSError:
-            root.warning("could not open log file %s; logging to stderr only", log_file)
+            failure = True
+    # Logging iterates the handler list it observed. Replace the list in
+    # one assignment so a concurrent writer always has a stream handler.
+    with _RECONFIGURE:
+        previous = root.handlers
+        root.handlers = replacement
+        root.setLevel(getattr(logging, level.upper(), logging.INFO))
+        for handler in previous:
+            handler.close()
+    if failure:
+        root.warning("could not open log file %s; logging to stderr only", log_file)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)

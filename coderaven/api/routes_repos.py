@@ -63,12 +63,11 @@ def import_repository(req: ImportRequest):
         raise HTTPException(400, f"import failed: {exc}") from None
     import time as _time
 
-    rid = ctx.db.insert("repositories", {
+    rid, snap_id = ctx.snapshots.publish_import({
         "name": req.name, "source_type": req.source_type, "source_url": source_url,
         "local_path": str(local_path), "default_branch": req.default_branch,
         "notes": req.notes, "created_at": _time.time(), "updated_at": _time.time(),
-    })
-    snap_id = ctx.snapshots.create(rid, label="initial")
+    }, label="initial")
     return {"repository_id": rid, "snapshot_id": snap_id, "local_path": str(local_path)}
 
 
@@ -78,10 +77,100 @@ def delete_repository(repo_id: int, delete_files: bool = False):
     repo = ctx.db.query_one("SELECT * FROM repositories WHERE id = ?", (repo_id,))
     if not repo:
         raise HTTPException(404, "repository not found")
-    ctx.db.execute("DELETE FROM repositories WHERE id = ?", (repo_id,))
+    # CR-165: refuse deletion while relevant jobs are active — deletion is
+    # a destructive act against records live work depends on
+    active = ctx.db.query_one(
+        "SELECT COUNT(*) AS n FROM jobs WHERE repo_id = ? AND status IN "
+        "('queued', 'running', 'paused', 'cancelling')", (repo_id,))["n"]
+    if active:
+        raise HTTPException(
+            409,
+            f"repository has {active} active job(s) — pause or cancel them "
+            "before deletion")
+    # 1.1.11 audit: the bare repository DELETE violated FK constraints
+    # (snapshots references repositories, no CASCADE) and failed 500 for
+    # every imported repo. Ordered child cleanup inside one transaction;
+    # history rows that must survive (reports) keep their job rows.
+    with ctx.db.transaction():
+        # dynamic child cleanup: every table carrying job_id or snapshot_id
+        # is cleared for this repository's rows (schema evolution safe)
+        tables = ctx.db.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")
+        names = [t["name"] for t in tables or []]
+        job_ids = [r["id"] for r in ctx.db.query(
+            "SELECT id FROM jobs WHERE repo_id = ?", (repo_id,))]
+        snap_ids = [r["id"] for r in ctx.db.query(
+            "SELECT id FROM snapshots WHERE repo_id = ?", (repo_id,))]
+        # CR-165: FK ordering — jobs REFERENCE snapshots, so jobs (and their
+        # children) MUST be deleted BEFORE snapshot-scoped rows. The 1.1.11
+        # ordering deleted snapshots first and failed with FOREIGN KEY
+        # constraint failed for every repository with audit history.
+        # CR-176: the FK graph has a THIRD reference class — tables whose
+        # rows reference FINDINGS without carrying job_id/snapshot_id
+        # (repairs, and any future finding-scoped history). The 1.1.12
+        # cleanup missed those, the findings DELETE then violated the FK
+        # (reproduced: repository with a finding-linked repair record
+        # failed deletion with FOREIGN KEY constraint failed and left the
+        # repair orphaned). Finding-referencing rows are removed BEFORE
+        # the findings themselves, inside the same transaction.
+        counts = {"jobs": len(job_ids), "snapshots": len(snap_ids)}
+        finding_ids = [r["id"] for r in ctx.db.query(
+            "SELECT id FROM findings WHERE job_id IN "
+            "(SELECT id FROM jobs WHERE repo_id = ?)", (repo_id,))]
+        if finding_ids:
+            fmarks = ",".join("?" for _ in finding_ids)
+            for t in names:
+                if t == "findings":
+                    continue  # findings removed with their jobs below
+                cols = {c["name"] for c in ctx.db.query(
+                    f"PRAGMA table_info({t})")}
+                if "finding_id" in cols and "job_id" not in cols:
+                    cur = ctx.db.execute_rowcount(
+                        f"DELETE FROM {t} WHERE finding_id IN ({fmarks})",
+                        finding_ids)
+                    if cur:
+                        counts[t] = counts.get(t, 0) + cur
+        for t in names:
+            if t in ("repositories", "snapshots", "jobs", "files"):
+                continue  # parents deleted explicitly below
+            cols = {c["name"] for c in ctx.db.query(
+                f"PRAGMA table_info({t})")}
+            # each table is processed ONCE (a row never belongs to two
+            # scopes here) and counts ACCUMULATE — the 1.1.12 first cut
+            # let the snapshot_id branch overwrite the job_id count with 0
+            if "job_id" in cols and job_ids:
+                marks = ",".join("?" for _ in job_ids)
+                cur = ctx.db.execute_rowcount(
+                    f"DELETE FROM {t} WHERE job_id IN ({marks})", job_ids)
+                counts[t] = counts.get(t, 0) + cur
+                continue
+            if "snapshot_id" in cols and snap_ids:
+                marks = ",".join("?" for _ in snap_ids)
+                cur = ctx.db.execute_rowcount(
+                    f"DELETE FROM {t} WHERE snapshot_id IN ({marks})", snap_ids)
+                counts[t] = counts.get(t, 0) + cur
+        files_removed = 0
+        for sid in snap_ids:
+            files_removed += ctx.db.execute_rowcount(
+                "DELETE FROM files WHERE snapshot_id = ?", (sid,))
+        counts["files"] = files_removed
+        ctx.db.execute("DELETE FROM jobs WHERE repo_id = ?", (repo_id,))
+        ctx.db.execute("DELETE FROM snapshots WHERE repo_id = ?", (repo_id,))
+        for t in names:
+            if t in ("repositories", "snapshots", "jobs"):
+                continue
+            cols = {c["name"] for c in ctx.db.query(
+                f"PRAGMA table_info({t})")}
+            if "repo_id" in cols and "job_id" not in cols \
+                    and "snapshot_id" not in cols:
+                ctx.db.execute(f"DELETE FROM {t} WHERE repo_id = ?", (repo_id,))
+        ctx.db.execute("DELETE FROM repositories WHERE id = ?", (repo_id,))
+        _delete_counts = counts
     if delete_files:
         shutil.rmtree(repo["local_path"], ignore_errors=True)
-    return {"deleted": repo_id, "files_deleted": delete_files}
+    # CR-165: the operator gets explicit confirmation of what was removed
+    return {"deleted": repo_id, "files_deleted": delete_files,
+            "removed": _delete_counts}
 
 
 @router.get("/{repo_id}")

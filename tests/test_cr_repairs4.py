@@ -1206,11 +1206,18 @@ class TestAcknowledgementCompletion:
         agent = FakeAgent()
         agent.job_id = job
         orchestrator = ctx.engine_factory().orchestrator
+        # 1.1.13: the work item carries the file's REAL extent —
+        # extent-based completion (CR-173) compares against the file
+        _ext = dict(ctx.db.query_one(
+            "SELECT total_lines FROM coverage WHERE job_id = ? AND "
+            "file_path = 'app/main.py'", (job,)))["total_lines"]
+        items = [{"id": "w1", "path": "app/main.py", "start": 1,
+                  "end": int(_ext), "total": int(_ext), "complete": True,
+                  "est_tokens": 50}]
         try:
             stats = asyncio.run(orchestrator.run_role(
                 agent, sample_repo["snapshot_id"], sample_repo["repo_id"],
-                [{"id": "w1", "path": "app/main.py", "start": 1, "end": 10,
-                  "total": 10, "complete": True, "est_tokens": 50}],
+                items,
                 "mode", "task", completed_ids=set()))
         finally:
             orch_mod.Agent = real_cls

@@ -16,6 +16,13 @@ from collections import defaultdict
 from pathlib import Path
 
 from coderaven.core.cache import ResultCache
+
+# IR-055 (1.1.17): cached repository intelligence (symbols, dependencies,
+# call edges) is produced by the PARSER/grammar stack. Bump this version on
+# any parser or grammar upgrade — 1.1.16 keyed caches only on source
+# content, so upgraded parsing rules kept serving intelligence extracted
+# by the OLD grammar.
+PARSER_VERSION = "1.1.18-namespace-imports"
 from coderaven.core.security import (
     SecurityError,
     contained_path,
@@ -24,6 +31,7 @@ from coderaven.core.security import (
     is_symlink_escape,
 )
 from coderaven.repo.languages import (
+    detect_language,
     get_tree_sitter_parser,
     grammar_available,
     is_binary_path,
@@ -74,8 +82,46 @@ class Indexer:
                         records.append(self._rec(rel, 0, None, excluded=True, status="unsafe_symlink"))
                         continue
                     if is_binary_path(full):
-                        records.append(self._rec(rel, full.stat().st_size if full.exists() else 0,
-                                                 None, binary=True))
+                        # 1.1.11 audit: binary entries contributed an empty
+                        # hash, so two DIFFERENT binaries of equal size shared
+                        # one manifest hash — snapshot reuse then served stale
+                        # content. Binaries within the size cap are hashed.
+                        # CR-181: a binary ABOVE the size cap used to be
+                        # registered + materialized with content_hash=NULL —
+                        # an unverifiable entry (a same-size byte swap passed
+                        # validation; reproduced). Oversized binaries are now
+                        # EXCLUDED disclosures (never materialized), exactly
+                        # like oversized text. Hashing is bounded-memory
+                        # streaming (1 MiB chunks) and a hash failure never
+                        # produces a registered-but-unverifiable entry.
+                        bsize = full.stat().st_size if full.exists() else 0
+                        if bsize > self.max_file_size:
+                            records.append(self._rec(rel, bsize, None,
+                                                     binary=True, excluded=True,
+                                                     status="too_large"))
+                            continue
+                        bhash = None
+                        try:
+                            bh = hashlib.sha256()
+                            with open(full, "rb") as bf:
+                                for chunk in iter(lambda: bf.read(1 << 20), b""):
+                                    bh.update(chunk)
+                            bhash = bh.hexdigest()
+                        except OSError:
+                            # interrupted/unreadable hashing: the content
+                            # identity is UNKNOWN — exclude with disclosure
+                            # instead of registering an unverifiable file
+                            records.append(self._rec(rel, bsize, None,
+                                                     binary=True, excluded=True,
+                                                     status="unhashable"))
+                            continue
+                        # CR-172: the binary content hash MUST go into
+                        # content_hash (verified by the integrity checker);
+                        # the old positional call stored it in `language`
+                        # and left content_hash NULL — a modified binary
+                        # then PASSED integrity validation
+                        records.append(self._rec(rel, bsize, None, binary=True,
+                                                 content_hash=bhash))
                         continue
                     size = full.stat().st_size
                     if size > self.max_file_size:
@@ -84,7 +130,19 @@ class Indexer:
                     with open(full, "rb") as fh:
                         head = fh.read(_CHUNK)
                         if is_probably_binary(head):
-                            records.append(self._rec(rel, size, None, binary=True))
+                            # 1.1.11 audit: hash the binary (see is_binary_path
+                            # branch) so manifest identity binds binary content
+                            bh2 = hashlib.sha256()
+                            try:
+                                fh.seek(0)
+                                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                                    bh2.update(chunk)
+                                b2hash = bh2.hexdigest()
+                            except OSError:
+                                b2hash = None
+                            # CR-172: explicit content_hash keyword (see above)
+                            records.append(self._rec(rel, size, None, binary=True,
+                                                     content_hash=b2hash))
                             continue
                         fh.seek(0)
                         digest = hashlib.sha256()
@@ -101,10 +159,15 @@ class Indexer:
 
     @staticmethod
     def _rec(rel: Path, size: int, lang: str | None, *, excluded: bool = False,
-             binary: bool = False, status: str = "active") -> dict:
+             binary: bool = False, status: str = "active",
+             content_hash: str | None = None) -> dict:
+        """CR-172: the content hash is an explicit keyword-only argument —
+        every positional `_rec(path, size, X)` call passes X as the LANGUAGE;
+        the old binary call sites relied on positional order and silently
+        stored the hash in the language column."""
         return {"path": rel.as_posix(), "size": size, "language": lang,
                 "excluded": excluded, "binary": binary, "status": status,
-                "content_hash": None, "grammar": None}
+                "content_hash": content_hash, "grammar": None}
 
     def _pruned_walk(self, root: Path):
         for dirpath, dirnames, filenames in root.walk():
@@ -130,7 +193,7 @@ class Indexer:
     def extract_symbols(self, rel_path: str, grammar: str | None, source: str) -> list[dict]:
         """Extract functions/classes/methods. Python uses ast; others use
         Tree-sitter when the grammar is installed. Results cached by content."""
-        fp = ResultCache.fingerprint(rel_path, grammar, source)
+        fp = ResultCache.fingerprint(PARSER_VERSION, rel_path, grammar, source)
         cached = self.cache.get("symbols", fp)
         if cached is not None:
             return cached
@@ -153,10 +216,16 @@ class Indexer:
         class Visitor(ast.NodeVisitor):
             def __init__(self):
                 self.stack: list[str] = []
+                self.scope_kinds: list[str] = []
             def _visit_func(self, node):
                 name = ".".join([*self.stack, node.name])
                 symbols.append({
-                    "kind": "method" if (self.stack and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))) or self.stack else "function",
+                    # Lexical ownership matters: a function is a method only
+                    # when its immediate containing scope is a class.  A
+                    # closure nested inside a method remains a function.
+                    "kind": ("method" if self.scope_kinds
+                             and self.scope_kinds[-1] == "class"
+                             else "function"),
                     "name": name,
                     "line_start": node.lineno,
                     "line_end": getattr(node, "end_lineno", node.lineno) or node.lineno,
@@ -164,7 +233,9 @@ class Indexer:
                     "file_path": rel_path,
                 })
                 self.stack.append(node.name)
+                self.scope_kinds.append("function")
                 self.generic_visit(node)
+                self.scope_kinds.pop()
                 self.stack.pop()
             def _visit_class(self, node):
                 name = ".".join([*self.stack, node.name])
@@ -175,15 +246,14 @@ class Indexer:
                     "signature": None, "file_path": rel_path,
                 })
                 self.stack.append(node.name)
+                self.scope_kinds.append("class")
                 self.generic_visit(node)
+                self.scope_kinds.pop()
                 self.stack.pop()
             visit_FunctionDef = _visit_func
             visit_AsyncFunctionDef = _visit_func
             visit_ClassDef = _visit_class
         Visitor().visit(tree)
-        for s in symbols:
-            if s.get("kind") == "function" and "." in s["name"]:
-                s["kind"] = "method"
         return symbols
 
     @staticmethod
@@ -191,10 +261,10 @@ class Indexer:
         out: list[dict] = []
         try:
             parser = get_tree_sitter_parser(grammar)
-            tree = parser.parse(source.encode("utf-8", "replace"))
+            src_bytes = source.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8", "replace")
+            tree = parser.parse(src_bytes)
         except Exception:
             return out
-        src_bytes = source.encode("utf-8", "replace")
 
         def name_of(node) -> str | None:
             child = node.child_by_field_name("name")
@@ -232,7 +302,10 @@ class Indexer:
     # ----------------------------------------------------------- dependencies
     def extract_dependencies(self, rel_path: str, grammar: str | None, source: str) -> list[dict]:
         """Internal (file→file) and external imports."""
-        fp = ResultCache.fingerprint("deps", rel_path, grammar, source)
+        # IR-055: PARSER_VERSION participates in the fingerprint so a
+        # parser/grammar upgrade invalidates cached intelligence
+        fp = ResultCache.fingerprint("deps", PARSER_VERSION, rel_path,
+                                     grammar, source)
         cached = self.cache.get("deps", fp)
         if cached is not None:
             for d in cached:
@@ -260,25 +333,49 @@ class Indexer:
             tree = ast.parse(source)
         except SyntaxError:
             return deps
-        modules: list[tuple[str, bool]] = []
+        modules: list[tuple[str, bool, int, list[str]]] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    modules.append((alias.name, False))
+                    modules.append((alias.name, False, 0, []))
             elif isinstance(node, ast.ImportFrom):
-                modules.append((node.module or ".", node.level > 0))
-        for module, relative in modules:
-            deps.append({"file_path": rel_path, "module": module,
-                         "kind": "import", "relative": relative, "external": not relative})
+                modules.append((node.module or "", node.level > 0,
+                                node.level or 0,
+                                [alias.name for alias in node.names if alias.name != "*"]))
+        for module, relative, level, names in modules:
+            # IR-039 (1.1.17): ast.ImportFrom gives module='sibling' with
+            # level=2 — the DOTS were dropped, so the resolver treated a
+            # relative import as absolute and resolution failed. The dot
+            # prefix is reconstructed so resolve_internal's dot-walking
+            # applies.
+            mod = ("." * level) + (module or "")
+            deps.append({"file_path": rel_path, "module": mod,
+                         "kind": "import", "relative": relative, "external": not relative,
+                         "imported_names": names})
         return deps
 
     @staticmethod
     def _js_deps(rel_path: str, source: str) -> list[dict]:
         pattern = re.compile(
-            r"""(?:import[^'"]*?from\s*|require\(\s*|import\(\s*)['"]([^'"]+)['"]""")
+            r"""(?:\bimport\s+(?:(?!\bimport\b)[^;'"])*?\bfrom\s*|"""
+            r"""\b(?:require|import)\s*\(\s*)['"]([^'"]+)['"]""")
+        # IR-040 (1.1.17): bare side-effect imports (import "./polyfill";)
+        # carry no `from` clause and were silently omitted
+        side_effect = re.compile(
+            r"""(?:^|;)[^\S\r\n]*import\s*['"]([^'"]+)['"]""",
+            re.MULTILINE)
+        seen: set[str] = set()
         deps = []
-        for match in pattern.finditer(source[:500_000]):
+        for match in pattern.finditer(source):
             spec = match.group(1)
+            seen.add(spec)
+            deps.append({"file_path": rel_path, "module": spec,
+                         "kind": "import", "relative": spec.startswith("."),
+                         "external": not spec.startswith(".")})
+        for match in side_effect.finditer(source):
+            spec = match.group(1)
+            if spec in seen:
+                continue
             deps.append({"file_path": rel_path, "module": spec,
                          "kind": "import", "relative": spec.startswith("."),
                          "external": not spec.startswith(".")})
@@ -286,25 +383,39 @@ class Indexer:
 
     @staticmethod
     def _go_deps(rel_path: str, source: str) -> list[dict]:
-        deps = []
-        block = re.search(r"import\s*\((.*?)\)", source[:200_000], re.DOTALL)
-        if block:
-            for line in block.group(1).splitlines():
-                line = line.strip()
-                if not line or line.startswith("//"):
-                    continue
-                module = line.split()[-1].strip('"')
-                if module:
-                    deps.append({"file_path": rel_path, "module": module,
-                                 "kind": "import",
-                                 "relative": False, "external": True})
-        return deps
+        quoted_spec = r'(?:(?:[A-Za-z_]\w*|\.)[ \t]+)?(?:"([^"\n]+)"|`([^`\n]+)`)'
+        single = re.compile(r"^[ \t]*import[ \t]+" + quoted_spec)
+        group_start = re.compile(r"[ \t]*import[ \t]*\([ \t]*")
+        block_spec = re.compile(r"[ \t]*" + quoted_spec)
+        singles: list[str] = []
+        grouped: list[str] = []
+        in_group = False
+        for line in re.finditer(r"[^\n]+", source):
+            if opening := group_start.match(source, line.start(), line.end()):
+                in_group = True
+                spec_start = opening.end()
+            elif in_group:
+                spec_start = line.start()
+            else:
+                if match := single.match(line.group()):
+                    singles.append(match.group(1) or match.group(2))
+                continue
+            match = block_spec.match(source, spec_start, line.end())
+            if match:
+                grouped.append(match.group(1) or match.group(2))
+            remainder = (match.end() if match else spec_start)
+            if source[remainder:line.end()].lstrip().startswith(")"):
+                in_group = False
+        grouped_set = set(grouped)
+        modules = [mod for mod in singles if mod not in grouped_set] + grouped
+        return [{"file_path": rel_path, "module": module, "kind": "import",
+                 "relative": False, "external": True} for module in modules]
 
     @staticmethod
     def _generic_imports(rel_path: str, source: str) -> list[dict]:
         deps = []
-        for match in re.finditer(r"^\s*(?:import|use|require|using)\s+([\w.:\/\-]+)",
-                                 source[:200_000], re.MULTILINE):
+        for match in re.finditer(r"^[^\S\r\n]*(?:import|use|require|using)[^\S\r\n]+([\w.:\/\-]+)",
+                                 source, re.MULTILINE):
             module = match.group(1).rstrip(";")
             if module:
                 deps.append({"file_path": rel_path, "module": module,
@@ -312,25 +423,44 @@ class Indexer:
         return deps
 
     @staticmethod
-    def resolve_internal(module: str, from_file: str, all_paths: set[str]) -> str | None:
+    def dependency_targets(dependency: dict, all_paths: set[str]) -> set[str]:
+        module = dependency.get("module", "")
+        source = dependency["file_path"]
+        base = Indexer.resolve_internal(module, source, all_paths)
+        targets = {base} if base else set()
+        if base and not base.endswith("/__init__.py"):
+            return targets
+        prefix = module if module.endswith(".") else module + "."
+        for name in dependency.get("imported_names", ()):
+            target = Indexer.resolve_internal(prefix + name, source, all_paths, exact=True)
+            if target:
+                targets.add(target)
+        return targets
+
+    @staticmethod
+    def resolve_internal(module: str, from_file: str, all_paths: set[str], *, exact: bool = False) -> str | None:
         """Map a module string onto an indexed file path (best effort)."""
         if module.startswith("."):
-            base = from_file.rsplit("/", 1)[0]
-            parts = base.split("/")
-            module_l = module
-            while module_l.startswith("."):
-                if module_l.startswith("./"):
-                    module_l = module_l[2:]
-                elif module_l.startswith("../"):
-                    parts = parts[:-1] if parts else []
-                    module_l = module_l[3:]
-                else:
-                    break
-            candidates = ["/".join(parts + ([module_l] if module_l else []))]
+            parts = from_file.split("/")[:-1]
+            if Path(from_file).suffix.lower() in {".py", ".pyw"} and "/" not in module:
+                levels = len(module) - len(module.lstrip("."))
+                if levels - 1 > len(parts):
+                    return None
+                parts = parts[:len(parts) - levels + 1]
+                relative_module = module[levels:].replace(".", "/")
+            else:
+                relative_module = module
+                while relative_module.startswith("../"):
+                    if not parts:
+                        return None
+                    parts.pop()
+                    relative_module = relative_module[3:]
+                relative_module = relative_module.removeprefix("./")
+            candidates = ["/".join([*parts, relative_module]).rstrip("/")]
         else:
             module_parts = module.split(".")
             candidates = []
-            for i in range(len(module_parts), 0, -1):
+            for i in range(len(module_parts), len(module_parts) - 1 if exact else 0, -1):
                 candidates.append("/".join(module_parts[:i]))
         for cand in candidates:
             for suffix in (".py", ".ts", ".tsx", ".js", "/__init__.py", "/index.ts", "/index.js", ".go", ".java"):
@@ -345,23 +475,30 @@ class Indexer:
     def find_duplicates(files_with_source: list[tuple[str, str]], min_lines: int = 8) -> list[dict]:
         """Near-duplicate block detection via exact normalized block hashing.
         Pairs are reported when at least 3 identical >=min_lines blocks are shared."""
-        shingles: dict[str, list[str]] = {}
+        # IR-038/IR-043 (1.1.17): signatures map to ALL matching files so
+        # every pair relationship is counted (the first-path-only map
+        # missed B<->C when A, B and C share a block), and windows are
+        # scanned lazily with a cheap word-count gate instead of
+        # materializing and re-splitting every joined block.
+        pairs: dict[tuple[str, str], int] = defaultdict(int)
+        seen_sig: dict[str, list[str]] = defaultdict(list)
         for path, source in files_with_source:
             lines = [ln.strip() for ln in source.splitlines()]
             lines = [ln for ln in lines if ln and not ln.startswith(("#", "//", "*", "/*"))]
-            blocks = ["\n".join(lines[i:i + min_lines]) for i in range(max(0, len(lines) - min_lines + 1))]
-            shingles[path] = [b for b in blocks if len(b.split()) >= 12][:200]
-        pairs: dict[tuple[str, str], int] = defaultdict(int)
-        seen_sig: dict[str, str] = {}
-        for path, blocks in shingles.items():
-            for block in blocks:
-                sig = hashlib.blake2b(" ".join(block.split()).encode(), digest_size=16).hexdigest()  # non-crypto fingerprint
-                first = seen_sig.get(sig)
-                if first and first != path:
-                    pair = tuple(sorted((first, path)))
-                    pairs[pair] += 1
-                elif first is None:
-                    seen_sig[sig] = path
+            kept = 0
+            for i in range(max(0, len(lines) - min_lines + 1)):
+                if kept >= 200:
+                    break
+                window = lines[i:i + min_lines]
+                words = sum(len(ln.split()) for ln in window)
+                if words < 12:
+                    continue
+                kept += 1
+                sig = hashlib.blake2b(" ".join(window).encode(), digest_size=16).hexdigest()  # non-crypto fingerprint
+                for other in seen_sig[sig]:
+                    if other != path:
+                        pairs[tuple(sorted((other, path)))] += 1
+                seen_sig[sig].append(path)
         results = []
         for (a, b), count in pairs.items():
             if count >= 3:
@@ -378,10 +515,12 @@ class Indexer:
         for p in all_paths:
             top = p.split("/", 1)[0] if "/" in p else "(root)"
             components[top]["files"] += 1
+            language, _grammar = detect_language(Path(p))
+            if language:
+                components[top]["languages"].add(language)
         edge_list = []
         for d in deps:
-            target = Indexer.resolve_internal(d.get("module", ""), d["file_path"], path_set)
-            if target and target != d["file_path"]:
+            for target in sorted(Indexer.dependency_targets(d, path_set) - {d["file_path"]}):
                 src_top = d["file_path"].split("/", 1)[0] if "/" in d["file_path"] else "(root)"
                 dst_top = target.split("/", 1)[0] if "/" in target else "(root)"
                 components[src_top]["edge_out"] += 1
@@ -390,6 +529,39 @@ class Indexer:
         for comp in components.values():
             comp["languages"] = sorted(comp["languages"])
         return {"components": dict(components), "edges": edge_list}
+
+
+def canonical_manifest_rows(rows) -> list[dict]:
+    """CR-180: canonicalize stored `files` rows into the exact record shape
+    snapshot_manifest_hash was computed over at creation (path, content_hash
+    or '', size, language or '', excluded as bool). Used to RECOMPUTE the
+    manifest identity from the live index and compare it with the ORIGINAL
+    stored manifest hash — index tampering that keeps filesystem and index
+    consistent can no longer pass validation.
+
+    CR-194: BINARY rows carry their digest in content_hash (modern indexer)
+    or, as the 1.1.12 historical indexer wrote it, in `language` with
+    content_hash NULL. Both shapes describe the SAME evidence, so the
+    canonical record maps the digest into content_hash whichever column
+    carries it and pins language='' for binary rows — a genuine historical
+    record keeps its manifest identity while a change to the digest (in
+    either column) is still refused. The separate size check (CR-172)
+    continues to guard historical content."""
+    out: list[dict] = []
+    for r in rows:
+        is_bin = bool(r["binary"]) if "binary" in r.keys() else False
+        ch = r["content_hash"] or ""
+        if is_bin:
+            if not ch:
+                ch = r["language"] or ""
+            lang = ""
+        else:
+            lang = r["language"] or ""
+        out.append(dict(path=r["path"], content_hash=ch,
+                        size=r["size"] if r["size"] is not None else 0,
+                        language=lang,
+                        excluded=bool(r["excluded"])))
+    return out
 
 
 def snapshot_manifest_hash(entries: list[dict]) -> str:
@@ -418,15 +590,17 @@ def safe_read(root: Path, rel_path: str, max_bytes: int | None = None) -> str:
     full = contained_path(root, rel_path)
     if not full.is_file():
         raise FileNotFoundError(rel_path)
-    data = full.read_bytes()
-    if max_bytes:
-        data = data[:max_bytes]
+    if max_bytes is not None and max_bytes < 0:
+        raise ValueError("max_bytes must be non-negative")
+    with full.open("rb") as stream:
+        data = stream.read() if max_bytes is None else stream.read(max_bytes)
     return data.decode("utf-8", "replace")
 
 
 __all__ = [
     "Indexer",
     "SecurityError",
+    "canonical_manifest_rows",
     "detect_dependency_manifests",
     "safe_read",
     "snapshot_manifest_hash",

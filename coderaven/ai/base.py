@@ -29,15 +29,20 @@ class LLMResponse:
     content: str
     model: str
     provider: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
     finish_reason: str | None = None
     reasoning: str | None = None      # thinking-model channel, kept separate
     raw_meta: dict = field(default_factory=dict)
 
     @property
     def total_tokens(self) -> int:
-        return self.prompt_tokens + self.completion_tokens
+        return (self.prompt_tokens or 0) + (self.completion_tokens or 0)
+
+
+def reported_token_count(value: object) -> int | None:
+    """A nonnegative integer is reported usage, including an explicit zero."""
+    return value if type(value) is int and value >= 0 else None
 
 
 class ProviderError(Exception):
@@ -46,6 +51,41 @@ class ProviderError(Exception):
 
 class ProviderUnavailableError(ProviderError):
     """Endpoint unreachable / not running."""
+
+
+class RequestBudgetExceeded(Exception):
+    """CR-H: an inference request was refused because its estimated size
+    exceeds the enforced request budget. Fail-closed: the caller must
+    segment, defer or fail the unit of work — never submit oversized."""
+
+
+class ProviderTimeoutError(ProviderUnavailableError):
+    """The endpoint accepted the request but did not finish inside the
+    configured per-request timeout (P0.3).
+
+    Deliberately a SUBCLASS of ProviderUnavailableError so every existing
+    handler keeps working, while the retry policy in ``manager.chat`` can
+    distinguish "endpoint down" (retryable) from "the model was still
+    generating when the deadline expired" (NOT retryable — retrying a
+    600-second timeout three times turned a 10-minute failure into 30
+    minutes of wall clock with no new information, job 65)."""
+
+
+def is_timeout_error(exc: Exception) -> bool:
+    """True when the provider failure is a deadline expiry rather than an
+    endpoint outage. Used by the retry policy; connect timeouts remain
+    outage-classified (a server that refuses connections may come back)."""
+    if isinstance(exc, ProviderTimeoutError):
+        return True
+    # raw httpx timeouts can reach the manager when a provider raised them
+    # unmapped (transport-layer catch)
+    try:
+        import httpx
+
+        return isinstance(exc, httpx.TimeoutException) and not isinstance(
+            exc, httpx.ConnectTimeout)
+    except ImportError:
+        return False
 
 
 class ProviderAuthError(ProviderError):

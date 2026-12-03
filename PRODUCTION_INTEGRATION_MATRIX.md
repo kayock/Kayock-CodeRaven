@@ -51,3 +51,19 @@ Trace key: **EP** = production entry point, **CC** = calling component,
 Architectural: single authoritative qualification implementation
 (coderaven/benchmarks/qualification.py) consumed by all comparison,
 matrix, trial, ablation, reporting, API and CLI paths.
+
+
+---
+
+# 1.1.6 additions (Z.ai repair cycle)
+
+Trace key as above. New/changed production paths in 1.1.6:
+
+5. **Timeout policy** — coderaven/ai/{base,ollama,openai_compat,manager}.py. EP: manager.chat. CC: every inference caller. Path: provider maps deadline expiry → ProviderTimeoutError; chat refuses retry on timeout (connect errors still retry); reconcile records kind='timeout'. Cfg: provider timeout (600 s, unchanged). Auth: unchanged. State: token_usage_log.kind/job_id. API: /api/audits/{id}/inference. UI: inference diagnostics panel. RT: TestTimeoutIsNotRetriedAsOutage. E2E: live drill pending. Lim: no per-request GPU traces.
+6. **Per-batch failure recovery** — coderaven/agents/orchestrator.py. EP: run_role. CC: engine ai_analysis. Path: per-batch catch → failed_items via checkpoint_cb → continue; failed-inference budget (audit.failed_inference_budget_sec) stops hopeless queues with disclosure event. State: checkpoint work_state. RT: TestFailedBatchDoesNotKillQueue. E2E: live drill pending.
+7. **Live stage/progress** — coderaven/audit/engine.py + web/js. EP: run_job. Path: stage+floor written before handler; batch-start increments; 4 s active-card poll. State: jobs.stage/progress. API: /api/audits (unchanged shape). UI: Active Audits, audit detail. RT: TestLiveStageProgress. E2E: live drill pending.
+8. **Batch time budget** — orchestrator.run_role. Path: prefill budget = (timeout − max_output/gen_rate − margin) × prefill_rate, capped by context budget; event discloses arithmetic; measured rate updates after successful batches. Cfg: batch_time_margin_sec, assumed_gen_tok_s, assumed_prefill_tok_s. RT: TestInferenceReliability. Lim: conservative 8 tok/s until measured.
+9. **Classification taxonomy** — coderaven/audit/classification.py. EP: engine._stage_static_analysis ingest. Path: rule maps → status informational/tool_warning vs suspected_defect; severity floor; prefilter/verification exclusion. State: findings.status. UI: presentation informational tier. RT: TestStyleVsDefectClassification.
+10. **Evidence gutter normalization** — verifier.deterministic_checks. Path: analyzer-origin evidence strips '^\s*\d+\s?' gutters pre-CR-025; AI-origin unchanged strict. RT: TestEvidenceGutter.
+11. **Job-level review profile** — api/routes_audits.CreateAuditRequest.review_profile + agents/profiles.resolve_profile. Path: job override honored; YAML intelligent_audit refused for comprehensive modes; production_plan discloses refusals. RT: TestProfileDowngradeGuard.
+12. **Ingest default HEAD** — repo/ingest.py ingest_git. Path: clone default checkout; branch/tag via --branch; commit detaches. RT: TestGitImportDefaultHead. E2E: live import pending.

@@ -6,6 +6,7 @@ schema works on Linux and Windows (pure stdlib sqlite3; no external service).
 from __future__ import annotations
 
 import logging
+import itertools
 import sqlite3
 from contextlib import contextmanager
 import threading
@@ -513,7 +514,35 @@ MIGRATIONS: list[tuple[int, str]] = [
     -- defined it. Add it so expanded AI benchmarks can persist case scores.
     ALTER TABLE analyzer_runs ADD COLUMN error TEXT;
 """),
+    (33, """
+    -- 1.1.6 P0.5: bind token-usage rows to their audit job so the operator
+    -- can see per-request diagnostics (prompt/completion tokens, timeout vs
+    -- failure kinds) on the job page instead of digging through the ledger.
+    -- Advisory bookkeeping only; NULL for non-audit inference.
+    ALTER TABLE token_usage_log ADD COLUMN job_id INTEGER;
+"""),
+    (34, """
+    -- CR-173: per-file source extent (total source lines) recorded at
+    -- coverage initialization. Completeness is measured against the FILE's
+    -- real size — acknowledging one delivered line of a 100-line file must
+    -- never produce a fully_examined aggregate.
+    ALTER TABLE coverage ADD COLUMN total_lines INTEGER;
+"""),
+    (35, """
+    -- IR-058 (1.1.17): explicit coordinate-validity accounting on findings.
+    -- NULL = not assessed; 1 = valid; 0 = invalid (fractional, reversed or
+    -- non-positive coordinates). Consumers must not ground evidence in
+    -- coordinates flagged invalid.
+    ALTER TABLE findings ADD COLUMN location_valid INTEGER;
+    """),
 ]
+
+
+class DatabaseClosedError(RuntimeError):
+    """IR-007 (1.1.17): raised on use of an EXPLICITLY closed database.
+    Closure is terminal — a closed handle never silently reopens; the
+    error carries the closer fingerprint so the stray close is diagnosed
+    at the failure site."""
 
 
 class Database:
@@ -524,62 +553,147 @@ class Database:
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        # IR-007/IR-008 (1.1.17): explicit lifecycle state + diagnostics
+        self._closed = False
+        self.closed_at: float | None = None
+        self.closed_by: str | None = None
+        self.open_count = 0
+        self.close_count = 0
+        self.open_count += 1
+        log.info("database %s opened by %s", self.path,
+                 self._caller_fingerprint())
+        self._conn_handle: sqlite3.Connection | None = None
+        self._conn = self._open()
+        # CR-149: ONE re-entrant write/transaction lock guards ALL
+        # connection use. A transaction holds it for its whole duration, so
+        # no other thread can write (or read) inside another thread's
+        # transaction, and rollback can never discard an unrelated write.
+        # Ownership is thread-local: only the owning thread commits/rolls
+        # back; nested transactions in the owning thread use SAVEPOINTs.
+        # Deadlock-free by construction: this is the only lock.
+        self._tx_lock = threading.RLock()
+        self._tx_owner = threading.local()
+        self._sp_seq = itertools.count(1)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=30000")
-        self.migrate()
+        try:
+            self.migrate()
+        except BaseException:
+            self._conn.close()
+            raise
 
     # ------------------------------------------------------------- primitives
     @contextmanager
     def transaction(self):
-        """CR-047: atomic multi-statement transaction with BEGIN IMMEDIATE
-        — writer-level serialization makes concurrent transitions safe: the
-        second writer blocks until the first commits, then re-validates
-        against the committed state. Any exception rolls back ALL changes."""
-        self._conn.execute("BEGIN IMMEDIATE")
-        self._in_tx = True
-        try:
-            yield self
-        except BaseException:
-            self._conn.rollback()
-            raise
-        else:
-            self._conn.commit()
-        finally:
-            self._in_tx = False
+        """CR-047 + CR-149: atomic, OWNED transaction.
+
+        The re-entrant transaction lock is held for the WHOLE transaction:
+        concurrent threads block for its duration (SQLite is single-writer
+        anyway) and can no longer interleave writes into it — 1.1.10's
+        shared ``_in_tx`` flag let an unrelated thread's write join the
+        transaction and be discarded by its rollback. Ownership is
+        thread-local; only the owning thread commits or rolls back. Nested
+        ``transaction()`` calls in the owning thread are SAVEPOINTs.
+        Transactions must not span awaits that hop threads."""
+        with self._tx_lock:
+            if getattr(self._tx_owner, "active", False):
+                # nested transaction in the OWNING thread: savepoint
+                sp = f"sp_{next(self._sp_seq)}"
+                self._conn.execute(f"SAVEPOINT {sp}")
+                try:
+                    yield self
+                except BaseException:
+                    self._conn.execute(f"ROLLBACK TO {sp}")
+                    self._conn.execute(f"RELEASE {sp}")
+                    raise
+                else:
+                    self._conn.execute(f"RELEASE {sp}")
+                return
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._tx_owner.active = True
+            try:
+                yield self
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            finally:
+                self._tx_owner.active = False
 
     def execute_rowcount(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a mutation and return the affected ROW COUNT — the primitive
         for atomic state transitions (e.g. CR-070 plan claiming) where the
         WHERE guard decides success."""
-        with self._lock:
-            cur = self._conn.execute(sql, tuple(params))
-            if not getattr(self, "_in_tx", False):
-                self._conn.commit()
-            return cur.rowcount
+        with self._tx_lock:
+            try:
+                cur = self._conn.execute(sql, tuple(params))
+                if not getattr(self._tx_owner, "active", False):
+                    self._conn.commit()
+                return cur.rowcount
+            except BaseException:
+                # 1.1.6: a FAILED statement must not leave sqlite3's implicit
+                # transaction open (e.g. an FK violation from an event for a
+                # job id that does not exist). A leaked transaction poisoned
+                # every later BEGIN IMMEDIATE on the shared connection with
+                # "cannot start a transaction within a transaction" — the
+                # 1.1.5 code only committed on the success path.
+                if not getattr(self._tx_owner, "active", False):
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                raise
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a mutation, return lastrowid."""
-        with self._lock:
-            cur = self._conn.execute(sql, tuple(params))
-            if not getattr(self, "_in_tx", False):
-                # CR-047: inside an explicit transaction, commit control
-                # belongs to the transaction context (atomic rollback)
-                self._conn.commit()
-            return cur.lastrowid or 0
+        with self._tx_lock:
+            try:
+                cur = self._conn.execute(sql, tuple(params))
+                if not getattr(self._tx_owner, "active", False):
+                    # CR-047: inside an explicit transaction, commit control
+                    # belongs to the transaction context (atomic rollback)
+                    self._conn.commit()
+                return cur.lastrowid or 0
+            except BaseException:
+                # 1.1.6: rollback on failure — see execute_rowcount
+                if not getattr(self._tx_owner, "active", False):
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                raise
 
     def executemany(self, sql: str, seq: Iterable[tuple]) -> None:
-        with self._lock, self._conn:
-            self._conn.executemany(sql, seq)
+        """CR-149: ``with self._conn`` COMMITTED unconditionally on exit —
+        rows written inside a transaction that later rolled back stayed
+        committed. executemany now joins the owning thread's transaction
+        (atomic with it) or forms its own committed unit when none is
+        active."""
+        with self._tx_lock:
+            try:
+                self._conn.executemany(sql, list(seq))
+                if not getattr(self._tx_owner, "active", False):
+                    self._conn.commit()
+            except BaseException:
+                if not getattr(self._tx_owner, "active", False):
+                    try:
+                        self._conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                raise
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
-        with self._lock:
+        """CR-149: reads share the transaction lock — a concurrent reader
+        can no longer observe or interleave with another thread's open
+        transaction (same-thread reads inside the owner's own transaction
+        still see its uncommitted state, which is the intended semantics)."""
+        with self._tx_lock:
             return self._conn.execute(sql, tuple(params)).fetchall()
 
     def query_one(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
-        with self._lock:
+        with self._tx_lock:
             return self._conn.execute(sql, tuple(params)).fetchone()
 
     def update(self, table: str, row_id: int, fields: dict[str, Any]) -> None:
@@ -599,65 +713,122 @@ class Database:
             f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(fields.values())  # nosec - only internal identifiers interpolated; user values always bound via '?' params
         )
 
+    # IR-007/IR-008 (1.1.17): the connection lifecycle is EXPLICIT and
+    # terminal. 1.1.16's CR-195 transparent reconnection silently replaced
+    # a closed handle with a fresh one — an explicitly closed database
+    # must not pretend to work afterwards: use-after-close now raises
+    # DatabaseClosedError carrying WHO closed the handle and WHEN, so a
+    # stray closer is diagnosed at the failure site instead of being
+    # absorbed. Every open/close is logged with a caller fingerprint
+    # (IR-008) and exposed as counters/attributes.
+    @staticmethod
+    def _caller_fingerprint() -> str:
+        """First stack frame outside this module — the code responsible
+        for opening or closing the handle (IR-008 diagnostics)."""
+        import inspect
+
+        for frame in inspect.stack():
+            if not frame.filename.endswith("db/database.py"):
+                return (f"{Path(frame.filename).name}:{frame.lineno} "
+                        f"({frame.function})")
+        return "unknown"
+
+    def _open(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        if self._closed:
+            raise DatabaseClosedError(
+                f"database {self.path} was closed at {self.closed_at} by "
+                f"{self.closed_by} — explicit closure is terminal; create "
+                "a new Database(path) instead of reusing a closed handle")
+        return self._conn_handle
+
+    @_conn.setter
+    def _conn(self, value: sqlite3.Connection) -> None:
+        self._conn_handle = value
+
     def close(self) -> None:
-        with self._lock:
+        """IR-006: an UNFINISHED transaction is rolled back, never
+        committed — closure must not smuggle uncommitted state into the
+        database. IR-008: the close is logged with the closer's caller
+        fingerprint and recorded on the object."""
+        closer = self._caller_fingerprint()
+        with self._tx_lock:
+            active_tx = bool(getattr(self._tx_owner, "active", False))
+            if active_tx:
+                log.warning(
+                    "database %s closed while a transaction was ACTIVE — "
+                    "rolled back (not committed); closer=%s", self.path,
+                    closer)
+                try:
+                    self._conn_handle.rollback()
+                except sqlite3.Error:
+                    pass
             try:
-                self._conn.commit()
-                self._conn.close()
-            except sqlite3.Error:
+                if not active_tx:
+                    self._conn_handle.commit()
+                self._conn_handle.close()
+            except (sqlite3.Error, AttributeError):
                 pass
+            self._conn_handle = None
+            self._closed = True
+            self.closed_at = time.time()
+            self.closed_by = closer
+            self.close_count += 1
+            log.info("database %s closed by %s (open_count=%d close_count=%d)",
+                     self.path, closer, self.open_count, self.close_count)
 
     # ------------------------------------------------------------- migrations
     def migrate(self) -> None:
-        with self._lock:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)"
-            )
-            row = self._conn.execute(
-                "SELECT MAX(version) AS v FROM schema_version"
-            ).fetchone()
-            current = (row["v"] if row and row["v"] is not None else 0)
+        # Own the writer lock before reading the schema version so concurrent
+        # starters cannot both apply a pending migration.
+        with self.transaction():
+            self.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            current = self.query_one("SELECT MAX(version) AS v FROM schema_version")["v"] or 0
             for version, script in MIGRATIONS:
                 if version <= current:
                     continue
-                t0 = time.time()
-                with self._conn:
-                    try:
-                        self._conn.executescript(script)
-                    except sqlite3.OperationalError as exc:
-                        # Duplicate-column from an in-place edit of an already
-                        # applied migration (e.g. analyzer_runs.containment).
-                        if "duplicate column" not in str(exc).lower():
-                            raise
-                    self._conn.execute(
-                        "INSERT INTO schema_version (version) VALUES (?)", (version,)
-                    )
-                log.info("applied migration %s in %.0fms", version, (time.time() - t0) * 1000)
-                if version >= 26:
-                    # CR-065: conservative backfill — existing rows lack
-                    # execution provenance; mark them explicitly instead of
-                    # inventing an execution status
-                    self._conn.execute(
-                        "UPDATE test_runs SET status = 'legacy_unverified' "
-                        "WHERE status IS NULL")
-                if version >= 27:
-                    # CR-077: pre-1.0.6 specifications carry no approval-time
-                    # hash — they stay valid records but cannot anchor NEW
-                    # evidence until re-approved (conservative, never invented)
-                    self._conn.execute(
-                        "UPDATE assertion_specs SET status = 'legacy_unpinned' "
-                        "WHERE spec_hash IS NULL AND status = 'approved'")
-            self._conn.commit()
-            cols = {r["name"] for r in self._conn.execute(
-                "PRAGMA table_info(analyzer_runs)")}
-            if cols:
-                if "containment" not in cols:
-                    self._conn.execute(
-                        "ALTER TABLE analyzer_runs ADD COLUMN containment TEXT")
-                if "error" not in cols:
-                    self._conn.execute(
-                        "ALTER TABLE analyzer_runs ADD COLUMN error TEXT")
-                self._conn.commit()
+                pending = ""
+                for char in script:
+                    pending += char
+                    if char != ";" or not sqlite3.complete_statement(pending):
+                        continue
+                    self._migration_statement(pending)
+                    pending = ""
+                if pending.strip():
+                    self._migration_statement(pending)
+                if version == 26:
+                    self.execute("UPDATE test_runs SET status = 'legacy_unverified' WHERE status IS NULL")
+                if version == 27:
+                    self.execute("UPDATE assertion_specs SET status = 'legacy_unpinned' "
+                                 "WHERE spec_hash IS NULL AND status = 'approved'")
+                self.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+            columns = {row["name"] for row in self.query("PRAGMA table_info(analyzer_runs)")}
+            if columns and "containment" not in columns:
+                self.execute("ALTER TABLE analyzer_runs ADD COLUMN containment TEXT")
+            if columns and "error" not in columns:
+                self.execute("ALTER TABLE analyzer_runs ADD COLUMN error TEXT")
+
+    def _migration_statement(self, statement: str) -> None:
+        # Historical schemas acquired these exact columns through backfill
+        # before the numbered migrations containing the same additions.
+        try:
+            self.execute(statement)
+        except sqlite3.OperationalError as error:
+            if str(error).lower() not in {"duplicate column name: containment",
+                                           "duplicate column name: error"}:
+                raise
+            column = str(error).rsplit(" ", 1)[-1].lower()
+            expected = f"ALTER TABLE analyzer_runs ADD COLUMN {column} TEXT;"
+            if not statement.strip().endswith(expected):
+                raise
 
 
 def utcnow() -> float:

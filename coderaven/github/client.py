@@ -14,6 +14,7 @@ for the least-privilege scopes required.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -82,11 +83,17 @@ class GitHubClient:
                  "draft": p.get("draft"), "url": p["html_url"]} for p in resp.json()]
 
     async def get_pull_request_files(self, owner: str, repo: str, pr_number: int,
-                                     max_pages: int = 20) -> list[dict]:
+                                     max_pages: int = 20,
+                                     out_meta: dict | None = None) -> list[dict]:
         """CR-011: complete pagination — a PR with >100 changed files is fully
-        enumerated; the fetch count is capped only as a runaway guard."""
+        enumerated; the fetch count is capped only as a runaway guard.
+        1.1.12 audit: when the guard fires, the total CANNOT be established —
+        ``out_meta["total_established"] = False`` discloses it (1.1.12
+        evidence: a >2,000-file PR was enumerated as 2,000 with no flag and
+        callers could claim false completeness)."""
         out: list[dict] = []
         page = 1
+        cap_hit = False
         while page <= max_pages:
             resp = await self._request(
                 "GET", f"/repos/{owner}/{repo}/pulls/{pr_number}/files"
@@ -98,6 +105,10 @@ class GitHubClient:
             if len(batch) < 100:
                 break
             page += 1
+        else:
+            cap_hit = True
+        if cap_hit and out_meta is not None:
+            out_meta["total_established"] = False
         return [{"path": f["filename"], "status": f["status"], "additions": f.get("additions"),
                  "deletions": f.get("deletions"), "patch": f.get("patch"),
                  "previous_filename": f.get("previous_filename")} for f in out]
@@ -113,15 +124,28 @@ class GitHubClient:
         """
         import urllib.parse
 
-        files = await self.get_pull_request_files(owner, repo, pr_number)
+        _files_meta: dict = {"total_established": True}
+        files = await self.get_pull_request_files(
+            owner, repo, pr_number, out_meta=_files_meta)
         head = await self._request("GET", f"/repos/{owner}/{repo}/pulls/{pr_number}")
         head_sha = head.json()["head"]["sha"]
         base_sha = head.json()["base"]["sha"]
         contents: dict[str, str] = {}
         errors: list[dict] = []
         removed: list[str] = []
+        # CR-157: the 1.1.11 code silently truncated at max_files and
+        # reported incomplete=false — a 501-file PR ingested 500 files and
+        # claimed completeness. The ingestion limit is kept but must be
+        # DISCLOSED: every omitted file is recorded and incomplete=True.
+        total_changed = len(files)
+        if max_files and max_files > 0:
+            selected = files[:max_files]
+            omitted = [e["path"] for e in files[max_files:]]
+        else:
+            selected = files
+            omitted = []
         requested = 0
-        for entry in files[:max_files]:
+        for entry in selected:
             if entry["status"] == "removed":
                 removed.append(entry["path"])
                 continue
@@ -136,11 +160,27 @@ class GitHubClient:
                 # CR-011: failures are NEVER silently dropped
                 log.warning("could not fetch %s@%s: %s", entry["path"], head_sha, exc)
                 errors.append({"path": entry["path"], "error": str(exc)[:300]})
-        incomplete = bool(errors) or requested > len(contents)
+        # CR-157: completeness accounting includes the ingestion cap. If
+        # pagination could not establish the total (API truncation), the
+        # caller must also treat that as incomplete — get_pull_request_files
+        # pages until exhaustion, so a short page ends the loop and
+        # changed_total is authoritative; if GitHub ever paginates beyond
+        # what we could read, omitted is non-empty and incomplete is True.
+        incomplete = (bool(errors) or bool(omitted)
+                      or requested > len(contents)
+                      or not _files_meta.get("total_established", True))
         return {
             "contents": contents, "head_sha": head_sha, "base_sha": base_sha,
             "fetched": len(contents), "requested": requested, "errors": errors,
-            "removed": removed, "changed_total": len(files), "incomplete": incomplete,
+            "removed": removed, "changed_total": total_changed,
+            "omitted": omitted, "incomplete": incomplete,
+            "limitations": ([f"ingestion limit {max_files}: "
+                             f"{len(omitted)} changed file(s) NOT ingested "
+                             f"(listed in 'omitted')"] if omitted else [])
+            + (["pagination runaway guard reached: the total number of "
+                "changed files cannot be established — treat this ingest "
+                "as incomplete"] if not _files_meta.get(
+                    "total_established", True) else []),
         }
 
     async def get_commit(self, owner: str, repo: str, sha: str) -> dict:
@@ -172,6 +212,14 @@ class GitHubClient:
             "status": "preview", "created_at": time.time(),
         })
 
+    def recover_interrupted_actions(self) -> None:
+        """Reconcile abandoned claims while application startup owns the scheduler."""
+        self.db.execute(
+            "UPDATE github_actions SET status='uncertain', outcome_certainty='unknown_outcome', "
+            "result_json=? WHERE status='executing'",
+            ("Process interrupted after claim. Verify remote state before another action.",),
+        )
+
     async def execute_action(self, action_id: int, authorized: bool) -> dict:
         """Execute a previewed action — CR-010 hardening.
 
@@ -189,17 +237,26 @@ class GitHubClient:
         if self.cfg.require_explicit_write_consent and not authorized:
             row0 = self.db.query_one("SELECT status FROM github_actions WHERE id = ?", (action_id,))
             if row0 and row0["status"] == "preview":
-                self.db.execute(
-                    "UPDATE github_actions SET status = 'declined' WHERE id = ? AND status = 'preview'",
-                    (action_id,))
+                self.db.execute_rowcount(
+                    "UPDATE github_actions SET status = 'declined' "
+                    "WHERE id = ? AND status = 'preview'", (action_id,))
             return {"executed": False, "status": "declined",
                     "reason": "explicit authorization flag not set; payload NOT sent"}
         # atomic claim: only a row still in 'preview' may transition (CR-010).
         # The claim happens BEFORE runtime preconditions so a failed attempt
         # consumes the preview — replay is impossible even after an error.
-        claimed = self.db.execute(
-            "UPDATE github_actions SET status = 'executing' "
-            "WHERE id = ? AND status = 'preview'", (action_id,))
+        # CR-156: the claim MUST test the AFFECTED-ROW COUNT of the
+        # conditional update. db.execute() returns the last inserted row id,
+        # which is always non-zero here — the 1.1.11 code therefore never
+        # detected a lost race and the same authorized action could be
+        # submitted twice (reproduced: two HTTP submissions).
+        claimed = self.db.execute_rowcount(
+            "UPDATE github_actions AS candidate SET status = 'executing' "
+            "WHERE id = ? AND status = 'preview' AND NOT EXISTS ("
+            "SELECT 1 FROM github_actions AS prior "
+            "WHERE prior.id != candidate.id AND prior.target = candidate.target "
+            "AND prior.kind = candidate.kind AND prior.payload_json = candidate.payload_json "
+            "AND prior.status IN ('executing', 'uncertain'))", (action_id,))
         row = self.db.query_one("SELECT * FROM github_actions WHERE id = ?", (action_id,))
         if not row:
             raise GitHubError("action not found")
@@ -239,25 +296,63 @@ class GitHubClient:
                     json_body=payload["check"])
             else:
                 raise GitHubError(f"unsupported action kind: {row['kind']}")
-        except (httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
-            # CR (follow-up): the request MAY have reached GitHub and been
-            # processed — an uncertain outcome must never be recorded as a
-            # clean failure (operators could retry and double-post).
+        except asyncio.CancelledError:
             self.db.execute(
-                "UPDATE github_actions SET status = 'uncertain', outcome_certainty = ?, "
+                "UPDATE github_actions SET status='uncertain', outcome_certainty='unknown_outcome', "
+                "result_json=? WHERE id=? AND status='executing'",
+                ("Request cancelled in flight. Verify remote state before another action.", action_id),
+            )
+            raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            # CR-175: failure BEFORE transmission — the connection never
+            # carried the request, so the external write was definitely
+            # NOT applied. A fresh preview is still required (the claim
+            # was consumed), but the outcome is provable.
+            self.db.execute(
+                "UPDATE github_actions SET status = 'failed', outcome_certainty = 'definitely_not_applied', "
                 "result_json = ? WHERE id = ? AND status = 'executing'",
-                ("request outcome unknown: connection failed mid-flight; the action "
-                 "MAY have been applied — verify on GitHub before retrying",
-                 str(exc)[:500], action_id))
+                (f"transmission never started: {exc}"[:500], action_id))
             raise GitHubError(
-                "action outcome UNCERTAIN: the connection failed mid-flight; the "
-                "external write MAY have been applied. Check GitHub before retrying."
+                "action NOT applied: the connection failed before the "
+                "request was transmitted (nothing reached the server).") from exc
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            # CR-175: mid-flight transport failure (read/write/protocol/
+            # response timeout). The request MAY have reached the server
+            # and been applied — an ambiguous outcome must never be
+            # recorded as a clean failure (operators could retry and
+            # double-post) and never as a success. Automatic replay is
+            # impossible (the preview claim was consumed); the disclosed
+            # guidance is to VERIFY the external state first.
+            self.db.execute(
+                "UPDATE github_actions SET status = 'uncertain', outcome_certainty = 'unknown_outcome', "
+                "result_json = ? WHERE id = ? AND status = 'executing'",
+                (f"request outcome unknown after transmission: {exc}; the action "
+                 "MAY have been applied — verify on GitHub before any retry"[:500],
+                 action_id))
+            raise GitHubError(
+                "action outcome UNCERTAIN: the connection failed after "
+                "transmission; the external write MAY have been applied. "
+                "Check GitHub before retrying — do not resubmit blindly."
                 ) from exc
-        except (GitHubError, httpx.HTTPError) as exc:
+        except GitHubError as exc:
+            # CR-175: definitive server REJECTION (auth/permission/404/
+            # raised 4xx semantics) — the server processed the request and
+            # refused it; nothing was applied.
             self.db.execute(
                 "UPDATE github_actions SET status = 'failed', outcome_certainty = 'definitely_not_applied', "
                 "result_json = ? WHERE id = ? AND status = 'executing'", (str(exc)[:500], action_id))
             raise
+        except httpx.HTTPError as exc:
+            # CR-175: residual httpx failure with unknown transmission
+            # state — treated as ambiguous like the mid-flight group.
+            self.db.execute(
+                "UPDATE github_actions SET status = 'uncertain', outcome_certainty = 'unknown_outcome', "
+                "result_json = ? WHERE id = ? AND status = 'executing'",
+                (f"request outcome unknown: {exc}; the action MAY have been "
+                 "applied — verify on GitHub before any retry"[:500], action_id))
+            raise GitHubError(
+                "action outcome UNCERTAIN: transport failure with unknown "
+                "transmission state. Check GitHub before retrying.") from exc
         self.db.execute(
             "UPDATE github_actions SET status = 'executed', executed_at = ?, "
             "result_json = ? WHERE id = ? AND status = 'executing'",

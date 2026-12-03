@@ -37,6 +37,26 @@ STAGES = ["prepare", "static_analysis", "ai_analysis", "tests", "verification",
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
+# P0.2: progress floor published for each stage BEFORE its handler runs.
+# The 1.1.5 dashboard showed the LAST COMPLETED stage (job 65 sat at
+# 35% / static_analysis for the whole 46-minute run). These floors make
+# ``jobs.stage`` / ``jobs.progress`` reflect the stage actually executing;
+# handlers still move progress further within long stages (batch progress).
+STAGE_PROGRESS_FLOOR = {
+    "prepare": 0.03,
+    "static_analysis": 0.15,
+    "ai_analysis": 0.35,
+    "tests": 0.72,
+    "verification": 0.75,
+    "historical": 0.84,
+    "dedup": 0.86,
+    "coverage_finalize": 0.90,
+    "knowledge_update": 0.93,
+    "compare": 0.95,
+    "qualification": 0.97,
+    "summarize": 0.99,
+}
+
 
 class AuditEngine:
     def __init__(self, db, config, events: EventBus, snapshot_service, manager,
@@ -60,7 +80,64 @@ class AuditEngine:
         job = self.db.query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
         if not job:
             raise ValueError(f"job {job_id} not found")
-        self.db.update("jobs", job_id, {"status": "running", "started_at": time.time()})
+        # CR-147: durable eligibility check at the dispatch boundary —
+        # ATOMIC claim: only a queued/paused job without a cancel request
+        # may transition to running (race-free against concurrent dispatch
+        # and against jobs cancelled while queued). Terminal and
+        # cancel-requested jobs never reach execution.
+        _claim = self.db.execute_rowcount(
+            "UPDATE jobs SET status = 'running', started_at = ? "
+            "WHERE id = ? AND status IN ('queued', 'paused') "
+            "AND COALESCE(cancel_requested, 0) = 0",
+            (time.time(), job_id))
+        if _claim == 0:
+            job = self.db.query_one(
+                "SELECT status, cancel_requested FROM jobs WHERE id = ?",
+                (job_id,))
+            if job is None:
+                raise ValueError(f"job {job_id} not found")
+            if job["cancel_requested"] and job["status"] != "cancelled":
+                self.events.publish(
+                    job_id, "warning",
+                    "dispatch refused: job is cancel-requested — cancelled "
+                    "at the dispatch boundary without reaching execution",
+                    stage="dispatch")
+                # record the terminal state before propagating (the engine
+                # contract: cancellation is always recorded by run_job)
+                self.db.update("jobs", job_id, {
+                    "status": "cancelled", "pause_requested": 0, "finished_at": time.time()})
+                raise asyncio.CancelledError()
+            self.events.publish(
+                job_id, "warning",
+                f"dispatch refused: job is not eligible for execution "
+                f"(status={job['status'] if job else '?'})",
+                stage="dispatch")
+            return
+        # CR-161: snapshot integrity is enforced at the dispatch boundary —
+        # covering fresh audits, recovery resumes and re-dispatches. The
+        # 1.1.11 validator existed but prepare never consulted it
+        # (reproduced: corrupted snapshot accepted for auditing). Read-only
+        # check; historical manifests are never rewritten.
+        # CR-169: a NEWLY created dashboard/API job legitimately carries
+        # snapshot_id=None — the snapshot is created by the prepare stage.
+        # The gate therefore runs only when a snapshot is already assigned
+        # (existing, resumed, recovered audits); preparation creates the
+        # snapshot and validates it immediately after publication.
+        # Validation is DEFERRED for fresh jobs, never bypassed.
+        if job["snapshot_id"]:
+            _integrity = self.snap.verify_snapshot_integrity(job["snapshot_id"])
+            if _integrity is not None:
+                self.events.publish(
+                    job_id, "error",
+                    f"REFUSED: snapshot {job['snapshot_id']} integrity verification "
+                    f"FAILED ({_integrity.get('reason')}; "
+                    f"{_integrity.get('problem_count', '?')} problem(s)) — the "
+                    "materialized source does not match its manifest; audit "
+                    "examination is not permitted on corrupted snapshots",
+                    stage="prepare")
+                raise ValueError(
+                    f"snapshot {job['snapshot_id']} failed integrity "
+                    f"verification: {_integrity.get('reason')} — audit refused")
         self.events.publish(job_id, "info", f"job started (mode={job['mode']})", stage="start")
         checkpoint = json.loads(job["checkpoint_json"] or "{}")
         completed: list[str] = checkpoint.get("completed_stages", [])
@@ -73,6 +150,12 @@ class AuditEngine:
         try:
             for stage in STAGES:
                 if self.db.query_one("SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,))["cancel_requested"]:
+                    # CR-132: cancel the cooperative token so thread-stage
+                    # work (test runners, analyzers) observes it too — the
+                    # asyncio task cancel alone left worker threads running
+                    # to completion against a job the UI already showed as
+                    # cancelled
+                    token.cancel("job cancel requested")
                     raise asyncio.CancelledError()
                 if self.db.query_one("SELECT pause_requested FROM jobs WHERE id = ?", (job_id,))["pause_requested"]:
                     paused = True
@@ -82,28 +165,97 @@ class AuditEngine:
                 handler = getattr(self, f"_stage_{stage}", None)
                 if handler is None:
                     continue
-                self.events.publish(job_id, "info", f"stage: {stage}", stage=stage)
+                # P0.2: the stage column and the published event describe the
+                # stage that is ABOUT to run, not the last completed one.
+                # The in-progress stage is NOT added to completed_stages here;
+                # resume/pause at stage boundaries keeps its meaning.
+                floor = STAGE_PROGRESS_FLOOR.get(stage)
+                stage_patch = {"stage": stage,
+                               "checkpoint_json": json.dumps(checkpoint, default=str)}
+                if floor is not None:
+                    current = self.db.query_one(
+                        "SELECT progress FROM jobs WHERE id = ?", (job_id,))["progress"]
+                    if (current or 0) < floor:
+                        stage_patch["progress"] = floor
+                self.db.update("jobs", job_id, stage_patch)
+                self.events.publish(job_id, "info", f"stage: {stage} (in progress)",
+                                    stage=stage, data={"stage_in_progress": stage})
                 await handler(job_id, checkpoint, cancel)
-                completed.append(stage)
+                # 1.1.11 audit (CR-145 completion): a handler that records
+                # stage_status="partial" (verification paused/cancelled
+                # mid-way) must NOT enter completed_stages — the 1.1.11
+                # in-handler removal was a no-op because this append runs
+                # after the handler returns. The stage re-runs on resume
+                # and only findings without stored verification records
+                # are re-verified.
+                _sdata = checkpoint.get("stage_data", {}).get(stage, {})
+                if isinstance(_sdata, dict) and \
+                        _sdata.get("stage_status") == "partial":
+                    self.events.publish(
+                        job_id, "warning",
+                        f"stage {stage} paused before completion — NOT "
+                        "recorded as completed; resume re-runs unfinished "
+                        "work only",
+                        stage=stage)
+                else:
+                    completed.append(stage)
                 checkpoint["completed_stages"] = completed
                 self.db.update("jobs", job_id, {
                     "stage": stage, "checkpoint_json": json.dumps(checkpoint, default=str),
                 })
             if paused:
                 checkpoint.setdefault("completed_stages", completed)
-                self.db.update("jobs", job_id, {"status": "paused",
-                                                "checkpoint_json": json.dumps(checkpoint, default=str)})
+                if not self.db.execute_rowcount(
+                        "UPDATE jobs SET status='paused', checkpoint_json=? "
+                        "WHERE id=? AND status='running' AND COALESCE(cancel_requested,0)=0",
+                        (json.dumps(checkpoint, default=str), job_id)):
+                    raise asyncio.CancelledError
                 self.events.publish(job_id, "warning",
                                     f"job paused at stage boundary; resume continues from "
                                     f"'{completed[-1] if completed else 'start'}'",
                                     stage="paused")
                 return
-            status = "completed"
-            self.db.update("jobs", job_id, {"status": status, "progress": 1.0,
-                                            "finished_at": time.time()})
+            # IR-034 (1.1.17): a cancel request arriving DURING the last
+            # stage was ignored — the loop only checks cancel_requested at
+            # stage START, so the completion write ran anyway. The
+            # terminal-state write re-checks the cancel flag.
+            if self.db.query_one(
+                    "SELECT cancel_requested FROM jobs WHERE id = ?",
+                    (job_id,))["cancel_requested"]:
+                self.db.update("jobs", job_id, {
+                    "status": "cancelled", "pause_requested": 0, "finished_at": time.time()})
+                self.events.publish(
+                    job_id, "warning",
+                    "job cancelled — cancellation arrived during the final "
+                    "stage and was honored before completion",
+                    stage="cancelled")
+                return
+            # IR-033 (1.1.17): the job must NOT be marked completed while a
+            # mandatory stage neither completed NOR recorded an explicit
+            # skip reason — 1.1.16 marked completed on loop exit even when
+            # stages were silently skipped (handler=None) or never entered.
+            missing = [s for s in STAGES if s not in completed and not
+                       ((checkpoint.get("stage_data", {}) or {})
+                        .get(s, {}) or {}).get("skipped")]
+            if missing:
+                self.db.update("jobs", job_id, {
+                    "status": "failed",
+                    "error": ("mandatory stage(s) did not complete: "
+                              + ", ".join(missing)),
+                    "finished_at": time.time()})
+                self.events.publish(
+                    job_id, "error",
+                    "job NOT completed — unfinished mandatory stage(s): "
+                    + ", ".join(missing), stage="failed")
+                return
+            if not self.db.execute_rowcount(
+                    "UPDATE jobs SET status='completed', progress=1, pause_requested=0, "
+                    "finished_at=? WHERE id=? AND status='running' AND COALESCE(cancel_requested,0)=0",
+                    (time.time(), job_id)):
+                raise asyncio.CancelledError
             self.events.publish(job_id, "info", "job completed", stage="done")
         except asyncio.CancelledError:
-            self.db.update("jobs", job_id, {"status": "cancelled", "finished_at": time.time()})
+            self.db.update("jobs", job_id, {"status": "cancelled", "pause_requested": 0, "finished_at": time.time()})
             self.events.publish(job_id, "warning", "job cancelled", stage="cancelled")
             raise
 
@@ -150,10 +302,43 @@ class AuditEngine:
 
             mode = dataclasses.replace(mode, agents=list(job_cfg["agents"]))
         snapshot_id = job["snapshot_id"]
+        # CR-169: prepare owns snapshot CREATION for fresh dashboard/API
+        # jobs (snapshot_id=None). Create or select the snapshot FIRST,
+        # then validate its integrity — the previous order validated the
+        # not-yet-existing snapshot and refused every fresh audit
+        # (reproduced: "snapshot None failed integrity verification: no
+        # file index rows"). Creation and validation failures fail the
+        # job safely BEFORE any examination; the validation itself is
+        # never skipped.
         if not snapshot_id:
-            snap = self.snap.create(job["repo_id"], label=f"audit-{job_id}")
-            snapshot_id = snap
-            self.db.update("jobs", job_id, {"snapshot_id": snap})
+            try:
+                snapshot_id = self.snap.create(job["repo_id"],
+                                               label=f"audit-{job_id}")
+            except Exception as exc:
+                self.events.publish(
+                    job_id, "error",
+                    f"REFUSED: snapshot creation failed for repository "
+                    f"{job['repo_id']} ({exc}) — no audit is possible "
+                    "without an integrity-verifiable snapshot",
+                    stage="prepare")
+                raise ValueError(
+                    f"snapshot creation failed: {exc} — audit refused") from exc
+            self.db.update("jobs", job_id, {"snapshot_id": snapshot_id})
+            job["snapshot_id"] = snapshot_id
+        # CR-161 defense in depth + CR-169: the integrity gate now runs on
+        # the REAL snapshot for every caller (production, recovery tooling,
+        # qualification harnesses) before examination
+        _prep_integrity = self.snap.verify_snapshot_integrity(snapshot_id)
+        if _prep_integrity is not None:
+            self.events.publish(
+                job_id, "error",
+                f"REFUSED: snapshot {snapshot_id} integrity verification "
+                f"FAILED ({_prep_integrity.get('reason')}) — examination "
+                "not permitted on corrupted snapshots",
+                stage="prepare")
+            raise ValueError(
+                f"snapshot {snapshot_id} failed integrity verification: "
+                f"{_prep_integrity.get('reason')}")
         files = self.snap.indexable_files(snapshot_id)
         if not files:
             raise ValueError("snapshot has no indexable files")
@@ -231,21 +416,43 @@ class AuditEngine:
         else:
             paths = all_paths
         paths = lang_filter(paths)
+        # P1.2: rank source ahead of metadata/docs ALWAYS — the 1.1.5 rule
+        # ranked only when truncating, so a 34-file repository audited with
+        # max_files=400 started its first AI batch on LICENSE/.gitignore and
+        # spent its timeout on docs (job 65). Ordering here is the work-queue
+        # order for every role.
+        lang_by_path = {
+            f["path"]: str(f.get("language") or "").strip().lower()
+            for f in files}
+        code = {
+            "python", "javascript", "typescript", "go", "rust", "java",
+            "c", "cpp", "c++", "ruby", "php", "csharp", "c#", "kotlin",
+            "swift", "scala", "shell", "bash", "ts", "tsx", "jsx",
+            "sql", "vue", "svelte", "dart", "lua", "perl", "r", "haskell",
+            "elixir", "erlang", "groovy", "powershell", "batch",
+        }
+        # documentation / metadata that rarely carries functional defects
+        low_value_ext = (".md", ".rst", ".txt", ".json", ".yml", ".yaml",
+                         ".toml", ".ini", ".cfg", ".lock", ".svg", ".html",
+                         ".css", ".xml")
+        low_value_names = {"license", "license.txt", "license.md", "readme",
+                           "readme.md", "changelog", "changelog.md",
+                           "notice", "contributors", "authors",
+                           "code_of_conduct.md", ".gitignore", ".gitattributes",
+                           ".editorconfig", ".dockerignore"}
+        def rank(path: str) -> tuple:
+            lang = lang_by_path.get(path, "")
+            dotted = path.startswith(".")
+            name = path.rsplit("/", 1)[-1].lower()
+            is_code = lang in code
+            is_low = (dotted or name in low_value_names
+                      or name.endswith(low_value_ext))
+            # code first, then everything else by path; dotfiles/docs last
+            return (0 if is_code else (2 if is_low else 1), path)
+        paths = sorted(paths, key=rank)
         if len(paths) > limit:
-            lang_by_path = {
-                f["path"]: str(f.get("language") or "").strip().lower()
-                for f in files}
-            code = {
-                "python", "javascript", "typescript", "go", "rust", "java",
-                "c", "cpp", "c++", "ruby", "php", "csharp", "c#", "kotlin",
-                "swift", "scala", "shell", "bash", "ts", "tsx", "jsx",
-            }
-            def rank(path: str) -> tuple:
-                lang = lang_by_path.get(path, "")
-                dotted = path.startswith(".")
-                return (1 if dotted else 0, 0 if lang in code else 1, path)
-            paths = sorted(paths, key=rank)
-        return paths[:limit]
+            paths = paths[:limit]
+        return paths
 
     @staticmethod
     def _is_test_path(path: str) -> bool:
@@ -311,8 +518,29 @@ class AuditEngine:
                 "containment": tier, "error": result.error,
                 "ts": time.time()})
             if result.status == "completed":
-                covered = [f["path"] for f in files if self._analyzer_covers(analyzer_id, f)]
-                self.coverage.record_analyzer(job_id, covered, analyzer_id)
+                # IR-014 (1.1.17): the engine KNOWS the applicable analyzer
+                # set — a path is only fully static-covered when EVERY
+                # applicable selected analyzer completed over it. Paths
+                # where some applicable analyzer did not complete stay
+                # partially_examined.
+                completed_ids = {aid for aid, _f, r in results
+                                 if r.status == "completed"}
+                full_paths, part_paths = [], []
+                for f in files:
+                    if not self._analyzer_covers(analyzer_id, f):
+                        continue
+                    applicable = [a for a in analyzer_ids
+                                  if self._analyzer_covers(a, f)]
+                    if all(a in completed_ids for a in applicable):
+                        full_paths.append(f["path"])
+                    else:
+                        part_paths.append(f["path"])
+                if full_paths:
+                    self.coverage.record_analyzer(job_id, full_paths,
+                                                  analyzer_id, complete=True)
+                if part_paths:
+                    self.coverage.record_analyzer(job_id, part_paths,
+                                                  analyzer_id, complete=False)
             valid_files = {f["path"] for f in files}
             kept = 0
             for fnd in findings:
@@ -320,8 +548,26 @@ class AuditEngine:
                 if loc_err:
                     result.error = (result.error or "") + f"\n[{fnd.uid}] dropped: {loc_err}"
                     continue
+                # P1.4: style/hygiene vs defect taxonomy at ingest — Ruff
+                # I001/UP*/F401 and Bandit B101/B110 are observations, not
+                # defect claims; they must not enter the verification budget
+                # as if they were (job 58: 859 style rows as suspected
+                # defects; job 61: 14B arguing with import sorting).
+                from coderaven.audit.classification import classify_analyzer_finding
+
+                classify_analyzer_finding(fnd)
                 fnd.dedup_key = finding_dedup_key(fnd)
+                from coderaven.audit.findings import validate_finding_coordinates
+                _coord_problem = validate_finding_coordinates(fnd.to_dict())
+                if _coord_problem:
+                    # IR-058 (1.1.17): invalid coordinates are NOT silently
+                    # accepted — the finding is retained but marked
+                    # location_valid=0 so no consumer grounds evidence in
+                    # coordinates that cannot exist.
+                    log.warning("finding %s has invalid coordinates: %s",
+                                getattr(fnd, "uid", "?"), _coord_problem)
                 self.db.insert("findings", {**finding_row(fnd), "job_id": job_id,
+                                            "location_valid": 0 if _coord_problem else 1,
                                             "snapshot_id": snapshot_id,
                                             "finding_fingerprint": self.fingerprint_for(
                                                 snapshot_id, fnd.to_dict()),
@@ -452,10 +698,12 @@ class AuditEngine:
         # resolved profile and work plan are PERSISTED before any role runs.
         from coderaven.agents.profiles import production_plan, resolve_profile
 
-        profile_key, profile = resolve_profile(job_cfg, self.cfg.audit,
-                                               prep.get("mode") or job.get("mode") or "")
+        mode_key = prep.get("mode") or job.get("mode") or ""
+        profile_key, profile = resolve_profile(job_cfg, self.cfg.audit, mode_key)
+        operator_req = getattr(self.cfg.audit, "review_profile", "auto") or "auto"
         plan = production_plan(self.db, job["snapshot_id"], prep["agents"],
-                               profile_key, job_cfg, targets)
+                               profile_key, job_cfg, targets,
+                               operator_profile_request=operator_req)
         checkpoint.setdefault("stage_data", {})["adaptive_plan"] = plan
         self._checkpoint_set(job_id, checkpoint, "adaptive_plan", plan)
         self.events.publish(job_id, "info",
@@ -464,7 +712,7 @@ class AuditEngine:
                             stage="ai_analysis",
                             data={"plan": plan})
         effective_agents = plan["agents"]
-        per_role = self._per_role_paths(effective_agents, targets)
+        per_role = self._per_role_paths(effective_agents, targets, job_id=job_id)
         # CR-039: persist the expected role-by-file work-unit matrix BEFORE
         # execution so qualification validates actual work against the plan
         expected_role_work = [{"role": r, "paths": list(ps)}
@@ -475,7 +723,20 @@ class AuditEngine:
         # CR-018: durable per-role work queues persisted in the checkpoint
         work_state = checkpoint.setdefault("stage_data", {}).setdefault("ai_work", {})
 
+        _persist_state = {"last": 0.0}
+
         def _persist_work(role_key: str, state: dict) -> None:
+            # CR-131: debounced. The 1.1.9 code serialized the ENTIRE
+            # checkpoint (multi-MB on large audits) under the global DB
+            # lock once per batch and once per deferred item — seconds of
+            # event-loop blocking in deferred-heavy runs. At most one dump
+            # per 2s; the stage-end _checkpoint_set call below persists the
+            # final state regardless, so a crash loses at most ~2s of
+            # idempotent completion bookkeeping.
+            _now = time.monotonic()
+            if _now - _persist_state["last"] < 2.0:
+                return
+            _persist_state["last"] = _now
             self.db.update("jobs", job_id, {
                 "checkpoint_json": json.dumps(checkpoint, default=str)})
 
@@ -514,10 +775,17 @@ class AuditEngine:
         result["skipped"] = bool(result.get("roles") == {})
         result["work_state"] = {k: {"completed": len(v.get("completed", [])),
                                     "failed": v.get("failed", []),
+                                    "deferred": len(v.get("deferred", [])),
                                     "total": len(v.get("items", []))}
                                 for k, v in work_state.items()}
         self._checkpoint_set(job_id, checkpoint, "ai_analysis", result)
-        self.db.update("jobs", job_id, {"progress": 0.7})
+        # CR-134: 0.7 only when inspection actually happened — an AI stage
+        # that examined nothing stays at its floor instead of manufacturing
+        # the bar (the Job 66 false-progress class, at stage level)
+        _examined = sum(v.get("completed", 0)
+                        for v in (result.get("work_state") or {}).values())
+        self.db.update("jobs", job_id, {
+            "progress": 0.7 if _examined else 0.35})
 
     def _task_prompt(self, mode_description: str, job_cfg: dict) -> str:
         lines = [f"Audit mode: {mode_description}"]
@@ -530,7 +798,13 @@ class AuditEngine:
             "'limitations' and mark examined.fully_examined=false.")
         return "\n".join(lines)
 
-    def _per_role_paths(self, agents: list[str], targets: list[str]) -> dict[str, list[str]]:
+    # roles that review security-sensitive behavior; they receive the
+    # analyzer-guided path union (P2.3) on top of their scoped targets
+    _SECURITY_ROLES = {"security_reviewer", "database_reviewer",
+                       "dependency_reviewer"}
+
+    def _per_role_paths(self, agents: list[str], targets: list[str],
+                        job_id: int | None = None) -> dict[str, list[str]]:
         per_role: dict[str, list[str]] = {}
         if "repository_architect" in agents:
             per_role["repository_architect"] = targets[:150]  # structural overview focus
@@ -543,6 +817,37 @@ class AuditEngine:
         if "test_reviewer" in agents:
             tests = [p for p in targets if self._is_test_path(p)]
             per_role["test_reviewer"] = (tests + targets[:150])[:300]
+        # P2.3 (RUNTIME_FAILURE_ANALYSIS issue 8): security-family roles get
+        # the files where THIS job's deterministic analyzers flagged
+        # security-relevant rules, UNIONED with their scoped targets —
+        # job 57 ran quick_review on changed docs while Bandit flagged
+        # sql_vuln.py/subprocess_vuln.py outside the AI batch. Disclosed as
+        # analyzer-guided targeting, never claimed as complete coverage.
+        security_roles = [a for a in agents if a in self._SECURITY_ROLES]
+        if security_roles and job_id:
+            try:
+                rows = self.db.query(
+                    "SELECT DISTINCT file_path FROM findings WHERE job_id = ? "
+                    "AND origin_type = 'analyzer' AND file_path IS NOT NULL "
+                    "AND (category IN ('security', 'injection', 'xss', 'crypto', "
+                    "'secrets', 'dangerous_api', 'code_execution') "
+                    "OR status = 'suspected_defect')",
+                    (job_id,))
+                hit_paths = [r["file_path"] for r in rows or []]
+            except Exception:
+                hit_paths = []
+            if hit_paths:
+                for role in security_roles:
+                    existing = per_role.get(role, targets[:400])
+                    merged = list(dict.fromkeys([*hit_paths[:80], *existing]))
+                    per_role[role] = merged[:500]
+                self.events.publish(
+                    job_id, "info",
+                    f"analyzer-guided targeting: {len(hit_paths)} flagged "
+                    f"path(s) unioned into {', '.join(security_roles)} targets "
+                    "(analyzer-guided, not a completeness claim)",
+                    stage="ai_analysis",
+                    data={"analyzer_hit_paths": hit_paths[:40]})
         return per_role
 
     @staticmethod
@@ -557,7 +862,34 @@ class AuditEngine:
         prep = checkpoint["stage_data"]["prepare"]
         job_cfg = prep["job_cfg"]
         mode_run_tests = prep.get("run_tests_hint", False)
-        authorized = bool(job_cfg.get("run_tests"))
+        # CR-187: ONLY an explicitly recorded grant authorizes test
+        # execution. `job_cfg["run_tests"]` alone is AMBIGUOUS for jobs
+        # produced before CR-183 (the 1.1.13 route merged
+        # `req.run_tests or mode.run_tests`, so a persisted true may be a
+        # mode recommendation, not operator consent). Recovered/upgraded
+        # legacy jobs therefore skip test execution with a durable
+        # disclosure; explicit consent (`run_tests_explicit is True`)
+        # still runs, and an explicit refusal is final.
+        explicit = job_cfg.get("run_tests_explicit")
+        legacy_flag = bool(job_cfg.get("run_tests"))
+        legacy_unestablished = explicit is None and legacy_flag \
+            and "run_tests_explicit" not in job_cfg
+        authorized = explicit is True
+        if legacy_unestablished:
+            self.events.publish(
+                job_id, "warning",
+                "This job was created before explicit test-execution "
+                "authorization was recorded; its legacy run_tests flag "
+                "cannot be established as operator consent — tests skipped. "
+                "Re-launch or re-authorize explicitly to run tests.",
+                stage="tests")
+            self._checkpoint_set(job_id, checkpoint, "tests", {
+                "status": "not_authorized",
+                "legacy_authorization_unestablished": True,
+                "recommended_by_mode": bool(mode_run_tests),
+                "disclosure": "legacy run_tests flag is ambiguous "
+                              "consent — explicit authorization required"})
+            return
         if not mode_run_tests and not authorized:
             self._checkpoint_set(job_id, checkpoint, "tests", {"status": "not_requested"})
             return
@@ -566,7 +898,18 @@ class AuditEngine:
                                 "This mode benefits from test execution, but running repository tests was "
                                 "not authorized for this job — tests skipped.",
                                 stage="tests")
-            self._checkpoint_set(job_id, checkpoint, "tests", {"status": "not_authorized"})
+            # CR-183: the stage record carries the full authorization
+            # provenance so the report can disclose mandatory tests that
+            # were recommended by the mode but explicitly refused or
+            # omitted (omission is NOT consent) — qualification must treat
+            # this as insufficient evidence, not silent success.
+            self._checkpoint_set(job_id, checkpoint, "tests", {
+                "status": "not_authorized",
+                "recommended_by_mode": bool(mode_run_tests),
+                "explicit_authorization": job_cfg.get("run_tests_explicit"),
+                "legacy_flag_ignored": legacy_flag and explicit is not True,
+                "disclosure": "mandatory tests not authorized — "
+                              "insufficient test evidence for qualification"})
             return
         job = self._job(job_id)
         results = await asyncio.to_thread(
@@ -621,16 +964,49 @@ class AuditEngine:
         prep = checkpoint["stage_data"]["prepare"]
         job_cfg = prep["job_cfg"]
         self._job(job_id)
-        if job_cfg.get("verification") is False or not self.cfg.audit.enable_verification:
+        from coderaven.api.context import read_audit_settings
+
+        live = read_audit_settings(self.cfg, self.db)
+        if job_cfg.get("verification") is False or not live["enable_verification"]:
             self._checkpoint_set(job_id, checkpoint, "verification", {"skipped": "disabled by config"})
             return
         min_rank = SEVERITY_RANK.get(prep["job_cfg"].get("verify_min_severity")
-                                     or self.cfg.audit.verify_min_severity, 2)
+                                     or live["verify_min_severity"], 2)
+        # CR-161: verification compares claims against the pinned source —
+        # a corrupted snapshot would manufacture false refutations. Skip
+        # verification with disclosure (records stay retryable) rather
+        # than verifying against untrustworthy content.
+        _vi = self.snap.verify_snapshot_integrity(
+            self._job(job_id)["snapshot_id"])
+        if _vi is not None:
+            self._checkpoint_set(job_id, checkpoint, "verification", {
+                "skipped": "snapshot integrity verification failed",
+                "stage_status": "skipped",
+                "detail": str(_vi.get("reason"))[:200]})
+            self.events.publish(
+                job_id, "error",
+                f"verification SKIPPED: snapshot "
+                f"{self._job(job_id)['snapshot_id']} integrity check failed "
+                f"({_vi.get('reason')}) — no verification records are "
+                "written against corrupted source",
+                stage="verification")
+            return
         rows = self.db.query(
-            "SELECT id, severity, origin_type, uid FROM findings WHERE job_id = ? AND verification_json IS NULL",
+            "SELECT id, severity, origin_type, uid, status FROM findings "
+            "WHERE job_id = ? AND (verification_json IS NULL OR "
+            "json_extract(verification_json, '$.retryable') = 1)",
             (job_id,))
-        severity_candidates = [r for r in rows if SEVERITY_RANK.get((r["severity"] or "low").lower(), 1) >= min_rank
-                               or r["origin_type"] == "ai"]
+        # P1.4/P2.5: informational and tool-hygiene rows never consume the
+        # verification budget — the budget exists for defect hypotheses
+        # (security, logic, reliability, cross-file), not for import-sort
+        # notes (job 65: all 8 verification slots went to Bandit/Ruff rows).
+        from coderaven.audit.classification import NON_DEFECT_STATUSES
+
+        severity_candidates = [
+            r for r in rows
+            if (r["status"] or "").lower() not in NON_DEFECT_STATUSES
+            and (SEVERITY_RANK.get((r["severity"] or "low").lower(), 1) >= min_rank
+                 or r["origin_type"] == "ai")]
         # Phase 4.2: staged pre-verification filter — auditable, non-destructive.
         # Excluded findings are never erased: they keep their stored status and
         # remain visible in the findings interface and in release qualification.
@@ -694,6 +1070,34 @@ class AuditEngine:
         else:
             verified["stage_status"] = "completed"
         self._checkpoint_set(job_id, checkpoint, "verification", verified)
+        # CR-145: a partially-verified stage (paused/cancelled mid-way)
+        # must NOT be recorded as completed — unfinished targets persist
+        # through the stage_status and resume re-runs only findings
+        # without stored verification records
+        if verified.get("stage_status") == "partial":
+            completed_stages = self._stage_done(checkpoint)
+            if "verification" in completed_stages:
+                completed_stages.remove("verification")
+            checkpoint["resume_targets"] = {
+                "verification": {
+                    "pending": verified.get("pending"),
+                    "note": "paused before completion; resume re-verifies "
+                            "only findings without stored verification "
+                            "records"}}
+        # CR-145: a partially-verified stage (paused/cancelled mid-way)
+        # must NOT be recorded as completed — unfinished targets persist
+        # through the stage_status and resume re-runs only findings
+        # without stored verification records
+        if verified.get("stage_status") == "partial":
+            completed_stages = self._stage_done(checkpoint)
+            if "verification" in completed_stages:
+                completed_stages.remove("verification")
+            checkpoint["resume_targets"] = {
+                "verification": {
+                    "pending": verified.get("pending"),
+                    "note": "paused before completion; resume re-verifies "
+                            "only findings without stored verification "
+                            "records"}}
 
     # -------------------------------------------------------------- dedup stage
     async def _stage_dedup(self, job_id: int, checkpoint: dict, cancel) -> None:
@@ -706,6 +1110,13 @@ class AuditEngine:
             "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 "
             "WHEN 'low' THEN 3 ELSE 4 END, id", (job_id,))
         seen: dict[str, dict] = {}
+        # IR-060 (1.1.17): the similarity layer must compare across
+        # DIFFERENT fingerprints — 1.1.16 only compared a finding against
+        # the prior carrying the SAME dedup key, so the same defect
+        # reported by two tools (different rule ids => different keys)
+        # never reached the similarity comparison and survived as two
+        # findings.
+        all_priors: list[dict] = []
         merged = 0
         merged_by_key = 0
         merged_by_similarity = 0
@@ -713,9 +1124,15 @@ class AuditEngine:
             fnd = dict(row)
             key = fnd.get("dedup_key") or finding_dedup_key(_row_to_finding(fnd))
             prior = seen.get(key)
+            if not prior and merge_strategy != "legacy":
+                for cand in all_priors:
+                    if merge_duplicate(cand, _row_to_finding(fnd)):
+                        prior = cand
+                        break
             if prior:
                 exact_key = bool(prior.get("dedup_key") and fnd.get("dedup_key")
-                                 and prior["dedup_key"] == fnd["dedup_key"])
+                                 and prior["dedup_key"] == fnd["dedup_key"]
+                                 and prior.get("id") == prior.get("id"))
                 if exact_key or (merge_strategy != "legacy"
                                  and merge_duplicate(prior, _row_to_finding(fnd))):
                     # CR-117: legacy arm merges on exact identity only; the
@@ -740,13 +1157,21 @@ class AuditEngine:
                         "merged_at": time.time()})
                     self.db.execute(
                         "DELETE FROM findings WHERE id = ?", (fnd["id"],))
+                    # 1.1.6 (RUNTIME_FAILURE_ANALYSIS issue 14): the survivor's
+                    # evidence stays EXACTLY what its analyzer/agent produced.
+                    # The 1.1.5 COALESCE concatenation appended the duplicate's
+                    # snippet to the survivor, so a later evidence_in_source
+                    # check could no longer ground the survivor in source even
+                    # when every line was real. Merge provenance — including
+                    # the merged row's full evidence — lives in finding_merges
+                    # (CR-102), which is read by the API and reports.
                     self.db.execute(
-                        "UPDATE findings SET merged_count = merged_count + 1, "
-                        "evidence = COALESCE(evidence, '') || ? WHERE id = ?",
-                        ("\n\n[Merged duplicate evidence from another report]\n" + (fnd.get("evidence") or ""), prior["id"]))
+                        "UPDATE findings SET merged_count = merged_count + 1 "
+                        "WHERE id = ?", (prior["id"],))
                     merged += 1
                     continue
             seen[key] = fnd
+            all_priors.append(fnd)
         self._checkpoint_set(job_id, checkpoint, "dedup", {
             "merged": merged, "unique": len(seen),
             "strategy": merge_strategy,
@@ -774,10 +1199,14 @@ class AuditEngine:
             "SELECT uid, title, severity, status, category, file_path, "
             "line_start, evidence, finding_fingerprint FROM findings "
             "WHERE snapshot_id = ?", (job["snapshot_id"],))]
+        # IR-068 (1.1.17): the baseline comparison used to read ONLY the
+        # newest 500 previous findings — older findings silently vanished
+        # and were then reported as RESOLVED (they matched nothing). The
+        # comparison reads every baseline finding.
         previous = [dict(r) for r in self.db.query(
             "SELECT uid, title, severity, status, category, file_path, "
             "line_start, evidence, finding_fingerprint FROM findings "
-            "WHERE snapshot_id = ? ORDER BY id DESC LIMIT 500", (baseline_id,))]
+            "WHERE snapshot_id = ? ORDER BY id", (baseline_id,))]
         comparison = compare_findings(previous, current)
         self._checkpoint_set(job_id, checkpoint, "historical", comparison)
         self.events.publish(job_id, "info",
@@ -849,18 +1278,37 @@ class AuditEngine:
         self._checkpoint_set(job_id, checkpoint, "compare", comparison or {"note": "no baseline supplied"})
 
     def compare_findings(self, baseline_job_id: int, current_job_id: int) -> dict:
+        # IR-069 (1.1.17): comparison identity is the AUTHORITATIVE finding
+        # fingerprint (falling back to canonical path + category + evidence
+        # prefix) — 1.1.16 matched on a TRUNCATED 60-character title, so
+        # distinct defects sharing a title prefix cancelled each other and
+        # renamed defects were counted as new+resolved pairs.
+        # IR-070 (1.1.17): the silent [:200] caps on new/resolved
+        # collections are removed — the comparison reports every finding.
+        def _identity(row: dict) -> str:
+            fp = row.get("finding_fingerprint")
+            if fp:
+                return f"fp:{fp}"
+            from coderaven.audit.fingerprint import canonical_path
+            return "raw:" + "|".join([
+                canonical_path(row.get("file_path") or ""),
+                (row.get("category") or "").strip().lower(),
+                (row.get("evidence") or "")[:120]])
+
         def _load(job_id: int) -> dict:
-            rows = self.db.query("SELECT title, severity, file_path, line_start, status, uid "
-                                 "FROM findings WHERE job_id = ?", (job_id,))
-            return {f"{r['file_path']}|{r['title'][:60]}" for r in rows}, rows
+            rows = [dict(r) for r in self.db.query(
+                "SELECT title, severity, file_path, line_start, status, uid, "
+                "category, evidence, finding_fingerprint "
+                "FROM findings WHERE job_id = ?", (job_id,))]
+            return {_identity(r) for r in rows}, rows
         base_keys, base_rows = _load(baseline_job_id)
         cur_keys, cur_rows = _load(current_job_id)
         return {
             "baseline_job": baseline_job_id,
             "new_findings": [dict(r) for r in cur_rows
-                             if f"{r['file_path']}|{r['title'][:60]}" not in base_keys][:200],
+                             if _identity(r) not in base_keys],
             "resolved_findings": [dict(r) for r in base_rows
-                                  if f"{r['file_path']}|{r['title'][:60]}" not in cur_keys][:200],
+                                  if _identity(r) not in cur_keys],
         }
 
     # -------------------------------------------------------- qualification stage
@@ -909,23 +1357,192 @@ class AuditEngine:
         ai_cov = cov.get("ai", {})
         examined = ai_cov.get("fully_examined", 0) + ai_cov.get("partially_examined", 0)
         total_files = cov.get("total_files", 0)
-        completeness = "complete" if examined >= total_files > 0 else "incomplete"
+        # CR-160: 1.1.11 counted a PARTIALLY examined file as examined — a
+        # run with one partial file and zero full inspections reported
+        # "complete" (reproduced). Completeness depends on the audit's
+        # REQUIRED work: every in-scope, AI-inspectable file must carry a
+        # FULL examination acknowledgement. Files the mode cannot inspect
+        # with AI (excluded/unsupported) do not gate. Deferred work,
+        # failed specialist roles and interrupted verification all leave
+        # files outside fully_examined, so they force partial/incomplete.
+        fully = ai_cov.get("fully_examined", 0)
+        partially = ai_cov.get("partially_examined", 0)
+        failed = ai_cov.get("analysis_failed", 0)
+        unexamined = ai_cov.get("not_examined", 0)
+        not_gateable = sum(v for k, v in ai_cov.items()
+                           if k in ("excluded", "unsupported"))
+        gateable = max(0, total_files - not_gateable)
+        coverage_detail = {
+            "fully_inspected": fully,
+            "partially_inspected": partially,
+            "unexamined_or_failed": unexamined + failed,
+            "not_ai_inspectable": not_gateable,
+            "touched": examined,
+            "total_files": total_files,
+        }
+        # CR-173: aggregate file coverage is NOT the completeness verdict.
+        # Mandatory inspection obligations gate independently: a failed or
+        # deferred REQUIRED work item stays unfinished even when another
+        # role's full pass marked the file fully_examined (reproduced:
+        # security reviewer complete + logic reviewer failed/deferred →
+        # summary claimed completeness=complete). Recovery may clear a
+        # failure later — a work item both failed and completed counts as
+        # COMPLETED (historical failure preserved in the event log, the
+        # current state improved).
+        ai_work_c = (checkpoint.get("stage_data", {}) or {}).get(
+            "ai_work", {}) or {}
+        failed_items: list[dict] = []
+        deferred_items: list[dict] = []
+        pending_items: list[dict] = []
+        required_work_total = 0
+        completed_work_total = 0
+        for role, ws in (ai_work_c or {}).items():
+            ws = ws or {}
+            items = ws.get("items") or []
+            completed_ids = set(ws.get("completed") or [])
+            required_work_total += len(items)
+            completed_work_total += len(completed_ids)
+            index = {x.get("id"): x for x in items if isinstance(x, dict)}
+            # CR-184: derive the terminal-state sets from the REQUIRED item
+            # identities — a required item with NO recorded terminal state
+            # is pending/running unfinished work. The 1.1.13 code checked
+            # only the failed and deferred counts, so 2 required items with
+            # 1 completed + 0 failed + 0 deferred produced
+            # completeness=complete (reproduced through the summary stage).
+            failed_ids = set()
+            deferred_ids = set()
+            for wid in ws.get("failed") or []:
+                if wid in completed_ids:
+                    continue  # recovered later — current state is completed
+                failed_ids.add(wid)
+                failed_items.append({"role": role, "id": wid,
+                                     "path": (index.get(wid) or {}).get("path")})
+            for wid in ws.get("deferred") or []:
+                if wid in completed_ids:
+                    continue
+                deferred_ids.add(wid)
+                deferred_items.append({"role": role, "id": wid,
+                                       "path": (index.get(wid) or {}).get("path")})
+            for x in items:
+                if not isinstance(x, dict):
+                    continue
+                wid = x.get("id")
+                if wid in completed_ids or wid in failed_ids \
+                        or wid in deferred_ids:
+                    continue
+                pending_items.append({"role": role, "id": wid,
+                                      "path": x.get("path"),
+                                      "state": "pending"})
+        # required specialist assignments (the plan) vs actual per-role work
+        expected_roles = [w.get("role") for w in
+                          ((checkpoint.get("stage_data", {}) or {})
+                           .get("prepare", {}) or {}).get("expected_role_work", [])
+                          if w.get("role")]
+        roles_with_work = sorted({r for r in (ai_work_c or {})} )
+        missing_role_work = [r for r in expected_roles
+                             if r not in roles_with_work]
+        # required verification work: the verification stage must have
+        # COMPLETED (or been legitimately skipped/disabled) — a partial
+        # verification is unfinished mandatory work
+        verif = (checkpoint.get("stage_data", {}) or {}).get(
+            "verification", {}) or {}
+        verif_status = verif.get("stage_status") or verif.get("skipped") or \
+            ("not_run" if not verif else None)
+        verification_clean = verif_status in ("completed",) or \
+            bool(verif.get("skipped"))
+        coverage_complete = (gateable > 0 and fully >= gateable
+                             and partially == 0 and unexamined == 0
+                             and failed == 0)
+        # CR-184: the absence of recorded failures is NOT proof of
+        # completion — required items still pending/running block a
+        # complete verdict on their own identity.
+        obligations_clean = (not failed_items and not deferred_items
+                             and not pending_items
+                             and not missing_role_work)
+        coverage_detail.update({
+            "required_work_items": required_work_total,
+            "completed_work_items": completed_work_total,
+            "failed_work_items": len(failed_items),
+            "deferred_work_items": len(deferred_items),
+            "pending_work_items": len(pending_items),
+            "required_specialist_roles": expected_roles,
+            "roles_without_work": missing_role_work,
+            "verification_stage_status": verif_status or "not_run",
+        })
+        if coverage_complete and obligations_clean and verification_clean:
+            completeness = "complete"
+        elif examined > 0 or fully > 0 or completed_work_total > 0:
+            completeness = "partial"
+        else:
+            completeness = "incomplete"
+        if completeness == "complete":
+            note = ("Every in-scope file received a FULL AI inspection "
+                    "acknowledgement and no mandatory work is unfinished.")
+        else:
+            _reasons = []
+            if not coverage_complete:
+                _reasons.append(f"{partially} file(s) partially inspected, "
+                                f"{unexamined + failed} unexamined or failed")
+            if failed_items or deferred_items or pending_items:
+                _reasons.append(f"{len(failed_items)} failed, "
+                                f"{len(deferred_items)} deferred and "
+                                f"{len(pending_items)} pending mandatory "
+                                "work item(s)")
+            if missing_role_work:
+                _reasons.append(f"required role(s) without any work: "
+                                f"{', '.join(missing_role_work)}")
+            if not verification_clean and verif_status:
+                _reasons.append(f"verification stage {verif_status}")
+            note = ("AI inspection is incomplete: " + "; ".join(_reasons) +
+                    " — the audit is explicitly partial, not complete."
+                    if _reasons else
+                    "No file received a successful full AI inspection "
+                    "acknowledgement — the audit is incomplete.")
         summary = {
             "total_findings": total,
             "by_status": {k: sum(v.values()) for k, v in counts.items()},
             "by_severity": _by_severity(counts),
             "status_severity_matrix": counts,
             "coverage": cov,
+            "coverage_detail": coverage_detail,
             "completeness": completeness,
+            "obligations": {
+                "failed_work_items": failed_items[:20],
+                "deferred_work_items": deferred_items[:20],
+                "pending_work_items": pending_items[:20],
+                "failed_work_count": len(failed_items),
+                "deferred_work_count": len(deferred_items),
+                "pending_work_count": len(pending_items),
+                "required_work_items": required_work_total,
+                "completed_work_items": completed_work_total,
+                "required_specialist_roles": expected_roles,
+                "roles_without_work": missing_role_work,
+                "verification": {"stage_status": verif_status or "not_run",
+                                 "pending": verif.get("pending"),
+                                 "unavailable": verif.get("unavailable")},
+            },
             "verifier_available": bool(self.manager.providers),
-            "note": ("AI inspection coverage is not complete for this repository; "
-                     "the audit is explicitly partial." if completeness == "incomplete" else
-                     "All files in scope received at least partial AI inspection."),
+            "note": note,
         }
+        # CA-Q6: the audit's own disclosed limitations (per-role, persisted
+        # by the orchestrator) must reach the operator-facing report — the
+        # report builders read summary["limitations"], which nothing wrote.
+        ai_stage = (checkpoint.get("stage_data", {}) or {}).get("ai_analysis", {}) or {}
+        limitations: list[str] = []
+        for rd in (ai_stage.get("roles", {}) or {}).values():
+            for lim in ((rd or {}).get("limitations") or []):
+                lim = str(lim)[:300]
+                if lim and lim not in limitations:
+                    limitations.append(lim)
+        summary["limitations"] = limitations[:10]
         self._checkpoint_set(job_id, checkpoint, "summarize", summary)
-        self.events.publish(job_id, "info",
+        self.events.publish(job_id, "info" if completeness == "complete"
+                            else "warning",
                             f"summary: {total} finding(s), completeness={completeness}, "
-                            f"examined {examined}/{total_files} files",
+                            f"fully={coverage_detail['fully_inspected']} "
+                            f"partial={coverage_detail['partially_inspected']} "
+                            f"unexamined_or_failed={coverage_detail['unexamined_or_failed']} "
+                            f"of {total_files} files",
                             stage="summarize", data=summary)
 
 

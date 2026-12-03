@@ -21,8 +21,10 @@ from coderaven.ai.base import (
     ModelNotFoundError,
     ProviderAuthError,
     ProviderRequestError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     StreamCallback,
+    reported_token_count,
 )
 
 log = logging.getLogger("coderaven.ai.openai_compat")
@@ -65,7 +67,13 @@ class OpenAICompatibleProvider(BaseProvider):
 
     def _map_error(self, exc: Exception, base: str) -> Exception:
         if isinstance(exc, httpx.TimeoutException):
-            return ProviderUnavailableError(f"{self.name}: request timed out after {self.timeout}s ({base})")
+            # P0.3: distinguish outage from deadline expiry (see ollama.py)
+            if isinstance(exc, httpx.ConnectTimeout):
+                return ProviderUnavailableError(
+                    f"{self.name}: connection to {base} timed out — endpoint unreachable")
+            return ProviderTimeoutError(
+                f"{self.name}: request timed out after {self.timeout}s ({base}) "
+                f"— deadline expiry, not retried")
         if isinstance(exc, httpx.ConnectError):
             return ProviderUnavailableError(f"{self.name}: endpoint unreachable at {base} — is the server running?")
         if isinstance(exc, httpx.HTTPStatusError):
@@ -112,6 +120,8 @@ class OpenAICompatibleProvider(BaseProvider):
         if structured_request and "response_format" in structured_request:
             payload["response_format"] = structured_request["response_format"]
         timeout = httpx.Timeout(self.timeout, connect=min(20.0, self.timeout))
+        # IR-022 (1.1.17): track stream completion ([DONE] sentinel)
+        saw_done = False
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         usage: dict = {}
@@ -130,11 +140,18 @@ class OpenAICompatibleProvider(BaseProvider):
                                 continue
                             data = line[5:].strip()
                             if data == "[DONE]":
+                                saw_done = True
                                 break
                             try:
                                 chunk = json.loads(data)
                             except json.JSONDecodeError:
                                 continue
+                            if chunk.get("error"):
+                                # IR-023/IR-024: error payloads inside the
+                                # SSE stream are classified provider errors
+                                raise self._map_error(RuntimeError(
+                                    f"provider error in stream: "
+                                    f"{chunk.get('error')}"))
                             choices = chunk.get("choices") or []
                             if choices:
                                 delta = choices[0].get("delta") or {}
@@ -146,13 +163,19 @@ class OpenAICompatibleProvider(BaseProvider):
                                     stream_cb(piece)
                                 if choices[0].get("finish_reason"):
                                     finish_reason = choices[0]["finish_reason"]
-                            if chunk.get("usage"):
-                                usage = chunk["usage"]
+                            if isinstance(chunk.get("usage"), dict):
+                                usage.update({k: v for k, v in chunk["usage"].items()
+                                              if reported_token_count(v) is not None})
                 else:
                     resp = await client.post(url, json=payload, headers=self._headers())
                     resp.raise_for_status()
                     data = resp.json()
-                    usage = data.get("usage") or {}
+                    usage = data.get("usage")
+                    if not isinstance(usage, dict):
+                        usage = {}
+                    if data.get("error"):
+                        # Error envelopes commonly omit choices.
+                        raise RuntimeError(f"provider error response: {data['error']}")
                     choices = data.get("choices") or []
                     if choices:
                         message = choices[0].get("message") or {}
@@ -165,12 +188,18 @@ class OpenAICompatibleProvider(BaseProvider):
         except Exception as exc:
             raise self._map_error(exc, self.base) from exc
 
+        if stream_cb is not None and not saw_done and not finish_reason:
+            # IR-022: stream ended without [DONE] and without a finish
+            # reason — interrupted inference must not pass as complete
+            raise self._map_error(RuntimeError(
+                "provider stream ended without [DONE] — interrupted "
+                "inference, response incomplete"), self.base)
         content, embedded_reason = split_reasoning("".join(content_parts))
         reasoning = "\n".join(reasoning_parts) or embedded_reason
         return LLMResponse(
             content=content, model=model, provider=self.name,
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
+            prompt_tokens=reported_token_count(usage.get("prompt_tokens")),
+            completion_tokens=reported_token_count(usage.get("completion_tokens")),
             finish_reason=finish_reason, reasoning=reasoning,
             raw_meta={"endpoint_type": self.type},
         )

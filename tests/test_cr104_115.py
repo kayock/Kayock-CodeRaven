@@ -165,16 +165,32 @@ def harness(ctx, fixture_server):
     old_manager = ctx.manager
     old_config = ctx.config
     cfg = copy.deepcopy(ctx.config)
-    cfg.providers.append(AIProviderConfig(
+    # 1.1.12: pin the provider set — upstream suite leaks must not decide
+    # the default provider for this module's audits
+    cfg.providers = [AIProviderConfig(
         name="fixture", type="ollama", enabled=True,
         base_url=f"http://127.0.0.1:{fixture_server.port}",
-        default_model=FIXTURE_MODEL, context_length=8192,
-        classification_model=FIXTURE_SMALL))
+        default_model=FIXTURE_MODEL, context_length=32768,
+        classification_model=FIXTURE_SMALL)]
     ctx.config = cfg
     ctx.manager = ProviderManager(cfg, ctx.db, ctx.events)
     old_repair_manager = ctx.repair.manager
     ctx.repair.manager = ctx.manager   # CR-107: repair uses the authorized manager
     yield {"ctx": ctx, "state": fixture_server}
+    # CR-189 (order hygiene): finalize non-terminal jobs this module's
+    # tests leave behind. run_job_sync starts the shared job manager whose
+    # CR-144 recovery dispatches EVERY queued row — a stale queued job
+    # from an earlier test then runs its audit DURING a later test's
+    # capture window and its requests are attributed to that test's arm
+    # (reproduced: the disabled constrained arm captured the enabled
+    # arm's schema-bearing requests under shuffled order).
+    try:
+        ctx.db.execute("UPDATE jobs SET status='failed', "
+                       "error='test isolation: finalized residue' "
+                       "WHERE status IN ('queued', 'running', 'paused', "
+                       "'cancelling')")
+    except Exception:
+        pass
     ctx.repair.manager = old_repair_manager
     ctx.manager = old_manager
     ctx.config = old_config
@@ -279,6 +295,17 @@ class TestCR104CapabilityAuthorization:
         fixture; probing passes authorization; constrained generation is
         selected; the schema is transmitted in the actual provider request."""
         harness["state"].requests.clear()
+        # 1.1.13: the capability REGISTRY caches probes per identity across
+        # the session (production behavior — probe once per provider+model).
+        # A shuffled-order sibling test that probed the same fixture model
+        # left a warm cache, so this audit legitimately skipped the wire
+        # probe and the recorded-HTTP assertion saw an empty list. The
+        # fresh-probe path is what this test exercises: invalidate the
+        # identity first (the cached-capability assertion below still
+        # proves the registry binding after the run).
+        from coderaven.ai.capabilities import REGISTRY as _REG
+
+        _REG.invalidate("fixture", FIXTURE_MODEL)
         job_id, snap_id, checkpoint = _make_audit(harness, cross_repo,
                                                   response_mode="batch")
         reqs = [r for r in harness["state"].filtered() if r["constrained"]]
@@ -312,6 +339,11 @@ class TestCR104CapabilityAuthorization:
             REGISTRY.invalidate()
 
     def test_config_change_invalidates_cache(self, harness, cross_repo):
+        """1.1.12: this test mutates the SHARED harness provider config —
+        the mutation MUST be restored, or every later audit in the module
+        inherits a 4096-token context (item_budget collapses to the 800
+        floor and the AI stage honestly reports the workload infeasible —
+        the 1.1.11 quartet's order-dependence)."""
         from coderaven.ai.capabilities import REGISTRY
 
         REGISTRY.invalidate()
@@ -319,11 +351,19 @@ class TestCR104CapabilityAuthorization:
                                          response_mode="batch")
         assert REGISTRY.get_cached(harness["ctx"].manager, "fixture", FIXTURE_MODEL) is not None
         # mutate the provider config that affects constrained output
-        for p in harness["ctx"].manager.config.providers:
-            if p.name == "fixture":
-                p.context_length = 4096
-        assert REGISTRY.get_cached(harness["ctx"].manager, "fixture", FIXTURE_MODEL) is None, \
-            "capability cache must be invalidated by configuration change"
+        original_ctx_len = {}
+        try:
+            for p in harness["ctx"].manager.config.providers:
+                if p.name == "fixture":
+                    original_ctx_len[id(p)] = p.context_length
+                    p.context_length = 4096
+            assert REGISTRY.get_cached(harness["ctx"].manager, "fixture", FIXTURE_MODEL) is None, \
+                "capability cache must be invalidated by configuration change"
+        finally:
+            for p in harness["ctx"].manager.config.providers:
+                if id(p) in original_ctx_len:
+                    p.context_length = original_ctx_len[id(p)]
+            REGISTRY.invalidate()
 
 
 # ------------------------------------------------------------------- CR-105
@@ -338,6 +378,23 @@ class TestCR105CompactSchemasProduction:
         assert job_id
         # the provider saw the narrow compact contract and the ack task
         reqs = harness["state"].filtered()
+        if not reqs:
+            import json as _j
+            _row = ctx.db.query_one(
+                "SELECT status, error, checkpoint_json FROM jobs ORDER BY id "
+                "DESC LIMIT 1")
+            _mgr = harness["ctx"].manager
+            print("DEBUG compact-audit: ZERO provider requests; last job:",
+                  _row["status"] if _row else None,
+                  str(_row["error"])[:200] if _row else None)
+            print("DEBUG manager providers:", list(_mgr._providers))
+            print("DEBUG default provider:", _mgr.default_provider_name())
+            print("DEBUG cfg providers:", [pc.name for pc in
+                                           _mgr.config.providers])
+            _ck = _j.loads(_row["checkpoint_json"]) if _row else {}
+            print("DEBUG completed_stages:", _ck.get("completed_stages"))
+            print("DEBUG ai stage:", str((_ck.get("stage_data") or {})
+                                         .get("ai_analysis"))[:400])
         acks = [r for r in reqs
                 if "Examination acknowledgement task" in r["prompt_excerpt"]]
         assert acks, "compact examination-ack request never reached the provider"
@@ -457,9 +514,18 @@ class TestCR107StructuredPatchGeneration:
         # 1. run a real audit so the finding belongs to a real job
         job_id, snap_id, _ = _make_audit(harness, cross_repo,
                                          response_mode="batch")
+        # IR-009 (1.1.17): the regression harness used to take whatever
+        # row implicit database ordering returned first — pytest-randomly
+        # or multi-analyzer insertion order could hand it a DIFFERENT
+        # finding than the one the test reasons about. Selection is now
+        # deterministic: ordered explicitly and pinned to the SQLi file.
         finding = ctx.db.query_one(
-            "SELECT * FROM findings WHERE job_id = ? LIMIT 1", (job_id,))
-        assert finding, "audit produced no finding to repair"
+            "SELECT * FROM findings WHERE job_id = ? AND file_path = 'db.py' AND evidence LIKE "
+            "'%SELECT * FROM users%' ORDER BY id LIMIT 1", (job_id,))
+        assert finding, "audit produced no SQLi finding to repair"
+        assert "SELECT * FROM users" in (finding["evidence"] or ""), (
+            "harness selected a non-SQLi finding — IR-009 deterministic "
+            "selection violated")
         original_content = ctx.snapshots.file_content(
             finding["snapshot_id"], finding["file_path"])
         original_lines = original_content.splitlines()
@@ -493,8 +559,11 @@ class TestCR107StructuredPatchGeneration:
         ctx = harness["ctx"]
         job_id, snap_id, _ = _make_audit(harness, cross_repo,
                                          response_mode="batch")
+        # IR-009: deterministic selection (ordered + identity filter)
         finding = ctx.db.query_one(
-            "SELECT * FROM findings WHERE job_id = ? LIMIT 1", (job_id,))
+            "SELECT * FROM findings WHERE job_id = ? AND file_path = 'db.py' AND evidence LIKE "
+            "'%SELECT * FROM users%' ORDER BY id LIMIT 1", (job_id,))
+        assert finding, "no SQLi finding for the ambiguity case"
         original = ctx.snapshots.file_content(finding["snapshot_id"],
                                               finding["file_path"])
         duplicated = original.replace("\n", "\n\n\n", 1)

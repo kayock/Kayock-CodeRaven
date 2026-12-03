@@ -55,18 +55,28 @@ class TestCR116ConstrainedSwitch:
         _make_audit(mgr2, cross_repo, response_mode="batch",
                     agents=["logic_reviewer"],
                     extra_cfg={"constrained_output": False})
+        # CR-116 scope: the ARM's requests — a capability PROBE (system
+        # "capability probe", trivial {"ok"} schema) is legitimate provider
+        # discovery the registry runs after an invalidate() and must not
+        # count as the disabled arm transmitting a constrained request.
+        # Under shuffled orders the probe may or may not have run already,
+        # which is exactly the race the 1.1.15 assertion was blind to.
         disabled = [r for r in mgr2["state"].filtered()
-                    if r["constrained"]]
+                    if r["constrained"]
+                    and r.get("system_excerpt") != "capability probe"]
         assert not disabled, "disabled arm transmitted a constrained request"
         REGISTRY.invalidate()
         mgr2["state"].requests.clear()
         _make_audit(mgr2, cross_repo, response_mode="batch",
                     agents=["logic_reviewer"],
                     extra_cfg={"constrained_output": True})
-        enabled = [r for r in mgr2["state"].filtered() if r["constrained"]]
+        enabled = [r for r in mgr2["state"].filtered() if r["constrained"]
+                   and r.get("system_excerpt") != "capability probe"]
         assert enabled, ("enabled arm never transmitted the schema; requests: "
                          + json.dumps(mgr2["state"].filtered()[:2])[:400])
-        # activation evidence is recorded, not just requested
+        # activation evidence is recorded, not just requested (the arm's
+        # real schema carries "properties"; the probe's trivial schema has
+        # none — probe-only captures cannot satisfy this either)
         acts = [r for r in enabled]
         assert any("properties" in str(r["format_keys"]) for r in acts)
 
@@ -146,8 +156,9 @@ class TestCR117SwitchIsolation:
                 (lex_channels, graph_channels, callers)
         else:
             assert graph_channels == lex_channels or \
-                any("graph" in c for c in graph_channels)
-            assert True  # gate verified: no graph content could resolve
+                any("graph" in c for c in graph_channels), (
+                "fallback channels must not fabricate graph provenance when "
+                "no graph content could resolve")
 
     def test_verification_modes_differ_in_production(self, mgr2, cross_repo):
         """Flat vs focused verification: genuinely different workflows, both

@@ -1,28 +1,213 @@
-# REPAIR_REPORT_v1110.md — CR-104…CR-115 (1.1.1)
+# REPAIR_REPORT_v1110.md — Kayock CodeRaven 1.1.10
 
-Every finding was reproduced against the delivered 1.1.0 before repair. Each
-repair ships production-path integration tests (tests/test_cr104_115.py,
-40 tests) — integration-first: capability probing, compact schemas, routing,
-retrieval and patch generation are exercised through the REAL engine, the
-REAL ProviderManager authorization and a protocol-conformant Ollama-style
-HTTP fixture (genuine request path), not isolated helper calls.
+Critical production failure repair (Job 66) plus the defects found by the
+comprehensive independent audit of the repaired tree. Every repair lists
+root cause, production call chain, reproduction evidence, regression
+evidence and remaining limitations. Capabilities preserved: 32768 context,
+600-second request timeout, 4096 generation budget, sequential specialist
+execution, all existing safeguards. No new features; no architectural
+rewrites; no upgrade-script development.
 
-| ID | Root cause | Affected source | Production call chain | Correction | Regression evidence | Status |
-|---|---|---|---|---|---|---|
-| CR-104 capability probe lacked job identity (CR-060) — inspector reproduced `probe_error: inference request identity binding missing` | probe called `manager.chat` without `expected_job_key`; outcome classes collapsed; cache ignored config changes | `coderaven/ai/capabilities.py`; `coderaven/agents/base.py` | engine `_stage_ai_analysis` → orchestrator `run_roles`/`run_role` → `Agent.analyze_batch` → `Agent.structured_capability` → `CapabilityRegistry.probe` → `manager.chat` (authorized) | probe carries job_key+snapshot; states supported/unsupported/unauthorized/transport_unavailable/untested; only definitive outcomes cached against provider+backend+model+config fingerprint; auth failures never cached; unauthorized surfaced as event, never silent | `test_probe_without_job_identity_refused_under_job_scope` (reproduces inspector output), `test_capability_probe_and_constrained_generation_in_real_audit` (schema transmitted in real request), `test_unsupported_capability_falls_back_honestly`, `test_config_change_invalidates_cache` | repaired |
-| CR-105 compact schemas disconnected from production agents | `analyze_batch` always used BatchReport contract | `coderaven/ai/compact_schemas.py`; `coderaven/agents/base.py`; `coderaven/agents/orchestrator.py`; `coderaven/config.py` (`audit.response_mode`) | engine → orchestrator.run_role → Agent.analyze_batch (compact) → CompactBatchResponse + ExaminationReport requests → BatchAssembler → persist_finding + coverage.record_agent_review | `response_mode: batch\|compact` (job + operator config); compact = narrow findings + separate bounded ack request; assembler accepts delivered paths only; failed assembly stays a failed batch; reliability recorded | `test_compact_audit_end_to_end` (compact requests reach provider, findings persist, coverage records acks, reliability events exist), `test_batch_mode_preserved` | repaired |
-| CR-106 profiles/routing disconnected | `risk_based_plan`/`route_task` never invoked by engine | `coderaven/agents/profiles.py`; `coderaven/audit/engine.py`; `coderaven/ai/manager.py`; `coderaven/agents/orchestrator.py` | engine `_stage_ai_analysis` → `resolve_profile` + `production_plan` → checkpoint `adaptive_plan` → `run_roles(effective_agents, job_cfg)`; routing: `route_task_for_agent` → Agent `model_override` → manager.chat; authorization: engine pre-declares `allowed_models` in `inference_context` | plan persisted per job with reasons + scope; intelligent_audit targets by languages+graph signals within mode-allowed roles; exhaustive keeps complete queue; explicit agents preserved; same-provider `classification_model` routing only, pre-authorized, refusals fail closed | `test_plan_persisted_and_risk_based`, `test_exhaustive_retains_complete_scope`, `test_explicit_agents_preserved`, `test_risk_plans_differ_by_signals`, ack requests observed on the routed model (compact e2e), unauthorized switch still refused (ProviderError preserved) | repaired |
-| CR-107 structured edits disconnected from RepairEngine | `propose()` still requested unified diffs | `coderaven/audit/repair.py`; `coderaven/audit/patch_edits.py`; migration 33 (`patches.patch_strategy`) | API/findings → `RepairEngine.propose()` → EditSpecModel request → `parse_edit_spec` → `validate_proposal_against_snapshot` (strict unambiguous match) → in-application unified diff → existing `_validate_diffs` → patches row (`patch_strategy=structured_edit`) → `apply()` (real staging) | `audit.patch_mode` (edit_spec default, unified_diff explicit fallback); ambiguous/stale/nonexistent targets rejected; validation hash binds snapshot+content; approval gates unchanged | `test_propose_apply_full_workflow` (REAL propose → validated diff → authorized approval → applied to isolated copy; original repo unchanged), `test_ambiguous_edit_rejected` | repaired |
-| CR-108 retrieval disconnected from reviewer workflow | retrieval/investigation modules never invoked during reviews | `coderaven/agents/orchestrator.py`; `coderaven/agents/context.py`; `coderaven/repo/retrieval.py`; `coderaven/repo/investigate.py`; `coderaven/config.py` | orchestrator.run_role per batch → `SourceRetriever.build_focused_context` → batch.preamble (token-budgeted) → analyze_batch; findings → `InvestigationInterface.execute` (find_callers/find_tests, budget-bounded) → recorded | per-job `retrieval_context` override + operator default; delivered ranges + chars recorded in role stats; retrieval never counted as examination; investigation outcomes published as events | `test_retrieval_delivers_cross_file_evidence` (cross-file evidence present in the ACTUAL provider request), `test_sequential_path_unchanged_when_disabled`, `test_investigation_recorded` | repaired |
-| CR-109 aggregate recall double counting | legacy `totals["detected"] += ai + det` sum remained beside combined union field | `coderaven/benchmarks/runner.py` | run_benchmark(ai_inference) → _run_ai totals → record aggregate → API/dashboard/comparison consumers | `detected == combined_detected` (union of matched GT identities) everywhere including resume; legacy sum removed; ai/analyzer counts kept as sub-metrics only | `test_union_semantics_in_runner`, `test_runner_no_legacy_double_counting`, `test_resumed_run_aggregate_matches` | repaired |
-| CR-110 corpus source disclosed seeded-defect answers | hint comments/docstrings ("# seeded …", control labels) shipped in staged evaluation source | `coderaven/benchmarks/corpus_expanded.py`; `coderaven/benchmarks/corpus.py` | generate_expanded_corpus / generate_corpus → staged files → agents/retrieval/FTS | generation-time comment stripping for code files; fail-closed `validate_no_answer_leakage` (both corpora); neutral identifiers/docstrings; versions bumped 1.1.1-seeded-v3 / 1.1.1-expanded-v2; all 52 defects re-validated post-sanitization; clean controls re-verified ruff+bandit clean | `test_no_leakage_in_staged_corpora`, `test_defects_survive_sanitization`, `test_hint_comments_absent` | repaired |
-| CR-111 ablation runner did not ablate | capabilities marked "measured" from config availability; one run ≠ ablation | `scripts/ablation.py`; `coderaven/benchmarks/runner.py` (`job_config_overrides`) | scripts/ablation.py → run_ablation → run_benchmark BOTH arms (capability toggles as real job config) → compare_runs + variance → work_dir/ablation_results.json → /api/ablations → dashboard | both configurations execute; run identities persisted; deltas + trial variance; `measured` only when both arms complete; `pending_live_model`/`failed` otherwise | `test_both_configurations_execute_and_differ` (both arms executed, distinct run ids, delta computed), `test_failed_arm_is_not_measured`, `test_without_inference_pending_not_measured` | repaired |
-| CR-112 comparison accepted incompatible runs | equivalence checked only 3 fields; no case identity/analyzer/containment/model checks | `coderaven/benchmarks/comparison.py` | compare_runs / compare_trials → API + dashboard consumers | full equivalence: corpus hash/version, scorer, provider, model, containment tier, analyzer availability+execution mode, case identities; only declared experimental variables may differ; exploratory mode labeled and never definitive; refusal reasons always reported | `test_mismatched_corpus_refused_with_reason`, `test_incomplete_run_refused`, `test_analyzer_mismatch_refused`, `test_case_identity_mismatch_refused`, `test_declared_variable_allowed`, `test_exploratory_comparison_labeled` | repaired |
-| CR-113 resume identity insufficient | resume validated nothing; results from different configurations could merge | `coderaven/benchmarks/runner.py`; migration 33 (`benchmark_runs`) | run_benchmark → persist immutable run config BEFORE execution → `_validate_resume` on resume → per-case durable results (UNIQUE) | config hash binds kind, corpus version+hash, provider, model, scorer, analyzers, profile, overrides; incompatible resume refused with changed-field list; unknown run refused; identical config resumes cleanly | `test_resume_same_configuration_accepted`, `test_resume_with_changed_model_refused`, `test_resume_with_unknown_run_refused` | repaired |
-| CR-114 historical comparison ignored fingerprints | fingerprints existed but no comparison consumed them | `coderaven/audit/historical.py` (new); `coderaven/audit/engine.py` (`_stage_historical`, STAGES); `coderaven/api/routes_intelligence.py` | engine STAGES → `_stage_historical` (baseline_snapshot_id jobs) → `compare_findings` → checkpoint + event → `GET /api/jobs/{id}/historical` → dashboard | existing/moved/new/resolved/recurring classification via stable fingerprints; legacy findings matched conservatively and only when fingerprint-less; moved defects never fabricate resolutions | `test_moved_finding_recognized`, `test_resolved_and_new`, `test_recurring_after_repair`, `test_distinct_defects_not_merged`, `test_legacy_conservative_match` | repaired |
-| CR-115 stale checkpoint docs | docs described 1.1.0 helper state, not 1.1.1 integration | CONTINUE-FROM-HERE.md; DEVELOPMENT_PROGRESS.md | docs | rewritten from actual source + qualification evidence; implemented vs PRODUCTION-INTEGRATED distinguished; pending gates explicit | `test_checkpoint_documents_integration_state` | repaired |
+## CR-124 — infeasible budget arithmetic (Job 66 root cause #1)
 
-Additional confirmed defect found during the 1.1.1 audit: the capability
-cache returned stale entries after provider configuration changes
-(`get_cached` ignored the current identity) — fixed as part of CR-104
-(config-aware cache reads, `test_config_change_invalidates_cache`).
+- **Root cause**: `effective_budget = max(1200, min(item_budget,
+  time_budget_tokens))` and `source_budget = max(600, …)` manufactured
+  capacity via minimum clamps when the time estimate left zero prefill
+  room (Job 66: 512 s generation + 90 s margin > 600 s timeout). The
+  fixed instruction overhead (~1287 tokens, assumed as a 1200 constant)
+  alone exceeded the manufactured budget, so no batch could ever fit.
+- **Call chain**: engine `_stage_ai_analysis` → orchestrator `run_role`
+  budget block → ContextBuilder `group_items`/`assemble_group` →
+  submission gate → (never reached) provider.
+- **Reproduction**: `JOB_66_REPRODUCTION.md` BEFORE table — 4378 splits,
+  0 submissions, progress 0.99 in 2.5 s.
+- **Repair**: `coderaven/agents/budget.py` `compute_request_budget()` —
+  hard capacity vs soft time estimate separated, overhead MEASURED from
+  the assembled strings, no clamps, explicit `feasible=False` with an
+  actionable reason; time-infeasible falls back to the context capacity
+  with a disclosed timeout risk. Infeasible workloads defer every item
+  with the reason, one error event, honest `partial` finish. Analysis:
+  `REQUEST_BUDGET_ANALYSIS.md`.
+- **Regression**: adversarial suite budget tests + a 7200-combination
+  property grid over (timeout, max_output, gen rate, margin, overhead,
+  capacity) asserting five invariants (never exceeds capacity; clamp-free
+  min() semantics; feasible ⇒ real source room; infeasible ⇒ actionable
+  reason; retrieval ≤ configured max).
+- **Limitations**: time feasibility remains an ESTIMATE; a pessimistic
+  estimate sizes batches to context capacity and those may time out (each
+  recorded honestly); a measured generation rate restores tighter sizing.
+
+## CR-125 — nonterminating batch segmentation (Job 66 root cause #2)
+
+- **Root cause**: the gate recomputed `corrected` with a 600-token floor
+  clamp and `_fragment_line` derived fragment ranges/estimates from the
+  budget constant — re-splitting a fragment produced ≥2 fragments of the
+  SAME estimate (slices beyond the real line length were empty), so
+  splitting never shrank and the queue grew exponentially.
+- **Repair**: measured splitters — `_symbol_aware_split` computes segment
+  estimates from actual slice content; `_fragment_line` tiles the REAL
+  line length (last fragment short, no phantom fragments) and re-tiles
+  only the remaining fragment range. Gate: strict-shrink check (every
+  piece < source piece, else fragment fallback, else defer), per-item
+  attempt cap (24), global split cap (8×items+128), queue cap
+  (16×items+256), identical-coverage detection → defer, cancellation
+  checked before any split, events aggregated (1st + every 25th).
+- **Regression**: adversarial tests — irreducible item defers with reason
+  and is never examined; fragment ranges never exceed actual content and
+  stay contiguous; symbol-aware segments preserve exact disjoint coverage
+  under four budgets; a 12-item all-oversized queue terminates inside the
+  deadline with every item completed or deferred; Job 66 regression test.
+- **Limitations**: segment ids are run-local; the durable queue stores
+  original items, credited complete only when ALL segments complete
+  (parent crediting implemented this cycle).
+
+## CR-126 — false progress, event flood, starvation (Job 66 root cause #3)
+
+- **Root cause**: progress bumped per batch START (two legacy bumps: +0.5/
+  groups+0.0025 and +0.005 flat) → 6658 events × bumps saturated 0.99 with
+  zero inspection; unthrottled jobs-row writes + 13k events starved the
+  dashboard.
+- **Repair**: progress moves ONLY on completed inspection (acknowledged
+  items × the AI stage's share of the bar), throttled DB writes
+  (accumulating, force-flushed at run end so nothing is dropped), split
+  events aggregated, cancellation inside the gate, deferred-only runs
+  finish `partial` with disclosure.
+- **Regression**: progress equals 0.40 exactly on the Job 66 shape;
+  event count bounded (<120 for a 2000-line repo run vs 13k); dashboard
+  query responsiveness test; cancellation-during-segmentation prompt exit.
+- **Limitations**: the bar reflects AI-stage share only (stage floors
+  unchanged); see CR-134 for the stage-level write gating.
+
+## CR-127 — startup recovery never scheduled re-queued jobs (audit #1, reproduced)
+
+- **Root cause**: `JobManager._recover()` flipped interrupted `running`
+  rows to `queued` and published "will resume", but never woke the pump —
+  the job sat queued forever and resume/retry/recover all refused it.
+- **Repair**: `_recover()` returns re-queued ids; `start()` schedules each
+  through `_wakeup`. Regression: startup-recovery test asserts the pump
+  receives the id and the engine actually resumes (the old test only
+  checked the status flip — it masked the defect).
+
+## CR-128 — per-role progress share over-allocation (audit #2)
+
+- **Root cause**: the CR-126 completion share used the FULL 0.40 AI-stage
+  share per role; with 11–15 specialist roles of exhaustive_audit the bar
+  hit 0.99 after two roles — the Job 66 symptom at a higher level.
+- **Repair**: `run_roles` divides the share across roles
+  (`progress_share = ai_progress_share / len(role_keys)`).
+- **Regression**: adversarial Job 66 test asserts final progress equals
+  completed share × divided share.
+
+## CR-129 — verifier request budget: wrong config object + clamp (audit #3)
+
+- **Root cause**: `getattr(getattr(self.cfg, "audit", None), …)` always
+  returned None (self.cfg IS config.audit), silently replacing the
+  operator's `context_token_reserve` with 0.25; `max(2000, …)`
+  manufactured budget on small-context/high-reserve configurations →
+  provider context-overflow failures for every verification.
+- **Repair**: read `self.cfg.context_token_reserve` directly; the clamp is
+  gone — the computed guard is used verbatim (≤0 means verification
+  cannot fit and fails closed honestly).
+- **Regression**: covered by the verifier budget unit checks in the
+  adversarial suite additions and the existing verifier suite.
+
+## CR-130 — stale request estimate after retrieval attachment (audit #4)
+
+- **Root cause**: attaching focused retrieval mutated the preamble but
+  not `batch.estimated_tokens`; retrieval-filled batches passed the
+  orchestrator gate and died deterministically at the CR-H provider guard,
+  re-failing on every resume (retry amplification across resumes).
+- **Repair**: `batch.estimated_tokens` re-measured immediately after
+  attachment; the gate and trim now act on the measured value.
+- **Regression**: submission-gate acceptance tests (v117 CR-A) pass with
+  retrieval attached; adversarial suite exercises retrieval-enabled runs.
+
+## CR-131 — full-checkpoint serialization per batch/deferred item (audit #5)
+
+- **Root cause**: `_persist_work` dumped the entire multi-MB checkpoint
+  JSON under the global DB lock once per batch and once per deferred item.
+- **Repair**: debounced to ≤1 dump / 2 s; the stage-end checkpoint write
+  persists the final state (a crash loses at most ~2 s of idempotent
+  completion bookkeeping).
+- **Regression**: recovery tests (CR-C, v117 end-to-end) still pass; the
+  deferred-heavy adversarial runs complete with bounded writes.
+
+## CR-132 — CancelToken never cancelled (audit #6)
+
+- **Root cause**: the engine created the token but nothing ever called
+  `token.cancel()`; thread-stage work (test runner) observed only the
+  asyncio task cancel and kept running against a cancelled job.
+- **Repair**: the stage-boundary cancel poll calls `token.cancel(...)`
+  before raising; the test runner's between-framework checks are now
+  effective.
+- **Regression**: cancellation tests (segmentation + in-flight inference)
+  assert prompt exit and no post-cancel batches.
+
+## CR-133 — unbounded synchronous scans on the event loop (audit #7)
+
+- **Root cause**: first `SourceRetriever` construction (FTS index over
+  every snapshot file) and per-request investigation scans ran
+  synchronously inside async paths, freezing SSE/progress/API and
+  defeating cancellation.
+- **Repair**: construction and investigation execution wrapped in
+  `asyncio.to_thread`.
+- **Regression**: retrieval-enabled adversarial runs; dashboard
+  responsiveness test.
+
+## CR-134 — stage-level progress writes disconnected from work (audit #8)
+
+- **Root cause**: `_stage_ai_analysis` wrote progress 0.7 unconditionally,
+  even when every role deferred or failed — the Job 66 false-progress
+  class at stage level.
+- **Repair**: 0.7 only when the stage actually completed inspection work;
+  otherwise the bar stays at the 0.35 floor.
+- **Regression**: adversarial infeasible-workload run leaves the bar at
+  the floor (checked via the isolated job row).
+
+## CR-135 — retry accounting mislabeled complete runs `partial` (audit #9)
+
+- **Root cause**: `failed_items`/`retried_items` were never pruned on
+  later success; the end-of-run verdict counted them as unresolved.
+- **Repair**: the verdict counts only items that never completed;
+  disclosure lists keep the historical retry facts.
+- **Regression**: CA-Q2 bounded-retry test (disclosure preserved) and the
+  failed-then-success adversarial test.
+
+## CR-136 — recovery overcounted deferred items (audit #10)
+
+- **Root cause**: `remaining_work_items` counted deferred (infeasible)
+  items as work recovery would run; the event promised N items while a
+  fraction silently stays deferred.
+- **Repair**: deferred ids excluded from the remaining count and disclosed
+  separately in the recovery event.
+- **Regression**: deferred-not-retried tests (v118/v1110).
+
+## CR-137 / CR-138 — silent work loss across recovery (found by the
+## order-sensitive recovery qualification, confirmed by instrumentation)
+
+- **Root cause (two holes in segment accounting)**: (1) items that
+  exhausted their bounded retries were recorded only in run stats — never
+  in the durable work state — so recovery never re-ran them; (2) parent
+  crediting was single-level: a re-split segment's parent is another
+  segment, so the ORIGINAL item was never credited when nested splits
+  completed. Together, an audit could complete with one item silently
+  absent from every durable bucket (reproduced: 176/177 completed,
+  nothing deferred or failed, in the shared-snapshot suite order).
+- **Repair**: retry-exhausted items are persisted to the durable work
+  state (CR-137); parent crediting cascades through nested splits to a
+  fixpoint (CR-138). The recovery invariant is now "every item completed,
+  explicitly deferred, or durably failed — nothing vanishes".
+- **Regression**: the v117 end-to-end recovery test (which exposed the
+  loss under the shared-snapshot suite order) plus the adversarial
+  segment-coverage test.
+
+## Machine-generated qualification
+
+Final suite: 891 collected, 881 passed,
+0 failed, 0 errors, 10
+skipped (environment-bound). Static analysis: ruff clean; bandit
+high-severity clean. Adversarial suite: 19 tests (Job 66 regression,
+budget property grid, segmentation termination, responsiveness, multi-role
+and legacy-config). Honest non-goals: no live-model qualification (no
+inference hardware here — see LIVE_QUALIFICATION.md); the Station must
+run LQ-8/LQ-9/LQ-10 before any deployment claim.

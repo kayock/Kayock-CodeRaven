@@ -23,9 +23,12 @@ from coderaven.ai.base import (
     LLMResponse,
     Message,
     ProviderError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     StreamCallback,
     estimate_tokens,
+    is_timeout_error,
+    reported_token_count,
 )
 from coderaven.ai.ollama import OllamaProvider
 from coderaven.ai.openai_compat import (
@@ -501,31 +504,30 @@ class ProviderManager:
         budget = self._budget(provider_name)
         if budget <= 0:
             return None
-        conn = self.db._conn
-        with self.db._lock:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                used = self._usage_24h(provider_name)
-                if used + max(0, estimated_tokens) > budget:
-                    conn.execute("ROLLBACK")
-                    raise ProviderError(
-                        f"provider {provider_name!r} daily token budget exhausted "
-                        f"({used} used + {estimated_tokens} estimated > {budget} in 24h)")
-                cur = conn.execute(
-                    "INSERT INTO token_reservations (provider, estimated_tokens, reconciled, state, ts) "
-                    "VALUES (?, ?, 0, 'open', ?)", (provider_name, max(0, estimated_tokens), time.time()))
-                conn.commit()
-                return int(cur.lastrowid)
-            except ProviderError:
-                raise
-            except Exception:
-                conn.rollback()
-                raise
+        # 1.1.11 audit: the raw BEGIN IMMEDIATE under db._lock bypassed the
+        # CR-149 transaction architecture — on the shared connection it
+        # collided with any open owned transaction ("cannot start a
+        # transaction within a transaction") and let concurrent writes
+        # join/commit its transaction. Routed through the owned
+        # transaction: atomic, thread-safe, no premature commits.
+        with self.db.transaction():
+            used = self._usage_24h(provider_name)
+            if used + max(0, estimated_tokens) > budget:
+                raise ProviderError(
+                    f"provider {provider_name!r} daily token budget exhausted "
+                    f"({used} used + {estimated_tokens} estimated > {budget} in 24h)")
+            rid = self.db.execute(
+                "INSERT INTO token_reservations (provider, estimated_tokens, reconciled, state, ts) "
+                "VALUES (?, ?, 0, 'open', ?)",
+                (provider_name, max(0, estimated_tokens), time.time()))
+        return int(rid)
 
     def reconcile_budget(self, reservation_id: int | None, provider_name: str,
                          model: str, usage_state: str,
                          prompt_tokens: int = 0, completion_tokens: int = 0,
-                         est_prompt: int = 0, est_completion: int = 0) -> None:
+                         est_prompt: int = 0, est_completion: int = 0,
+                         job_id: int | None = None,
+                         agent_run_id: int | None = None) -> None:
         """CR-033: ATOMIC and IDEMPOTENT reconciliation — the reservation
         release and the usage record happen in ONE transaction guarded by
         `state='open'`, so crashes/retries/concurrent calls can never
@@ -536,46 +538,50 @@ class ProviderManager:
           estimated       — provider reported nothing; recorded estimates
           unknown         — cancelled mid-request; consumption uncertain
           failed_possible — request may have been processed despite the error
+          timeout         — deadline expiry (P0.3): recorded with kind='timeout'
+                            so timeout rows are distinguishable from failures
           none            — request never sent (no usage recorded)
         Documented limitation: exact budget enforcement is impossible when a
         provider does not report usage metadata; estimates (~4 chars/token)
         are recorded with kind='estimated' and may under/over-count.
-        """
-        conn = self.db._conn
-        with self.db._lock:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                if reservation_id is not None:
-                    cur = conn.execute(
-                        "UPDATE token_reservations SET state = 'reconciled', reconciled = 1 "
-                        "WHERE id = ? AND state = 'open'", (reservation_id,))
-                    if cur.rowcount == 0:
-                        # already reconciled (crash retry / concurrent call) —
-                        # idempotent no-op, never double-count
-                        conn.commit()
-                        return
-                if usage_state == "none":
-                    conn.commit()
+        ``job_id`` (P0.5) binds the usage row to its audit job for operator
+        diagnostics; it is advisory bookkeeping, not authorization."""
+        # 1.1.11 audit: same lock-bypass defect as reserve_budget — the
+        # reconcile runs inside the owned transaction now (atomic +
+        # idempotent under the CR-149 architecture).
+        with self.db.transaction():
+            if reservation_id is not None:
+                changed = self.db.execute_rowcount(
+                    "UPDATE token_reservations SET state = 'reconciled', reconciled = 1 "
+                    "WHERE id = ? AND state = 'open'", (reservation_id,))
+                if changed == 0:
+                    # already reconciled (crash retry / concurrent call) —
+                    # idempotent no-op, never double-count
                     return
-                if usage_state == "reported":
-                    p, c, kind = prompt_tokens, completion_tokens, "reported"
-                elif usage_state == "estimated":
-                    p, c, kind = est_prompt, est_completion, "estimated"
-                elif usage_state == "unknown":
-                    p, c, kind = est_prompt, est_completion, "unknown"
-                elif usage_state == "failed_possible":
-                    p, c, kind = est_prompt, est_completion, "failed"
-                else:
-                    p, c, kind = est_prompt, est_completion, "unknown"
-                conn.execute(
-                    "INSERT INTO token_usage_log (provider, model, prompt_tokens, "
-                    "completion_tokens, ts, kind, reservation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (provider_name, model, max(0, p), max(0, c), time.time(), kind,
-                     reservation_id))
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+            if usage_state == "none":
+                return
+            if usage_state in {"reported", "partial"}:
+                p, c, kind = prompt_tokens, completion_tokens, usage_state
+            elif usage_state == "estimated":
+                p, c, kind = est_prompt, est_completion, "estimated"
+            elif usage_state == "unknown":
+                p, c, kind = est_prompt, est_completion, "unknown"
+            elif usage_state == "timeout":
+                p, c, kind = est_prompt, est_completion, "timeout"
+            elif usage_state == "failed_possible":
+                p, c, kind = est_prompt, est_completion, "failed"
+            else:
+                p, c, kind = est_prompt, est_completion, "unknown"
+            self.db.execute(
+                "INSERT INTO token_usage_log (provider, model, prompt_tokens, "
+                "completion_tokens, ts, kind, reservation_id, job_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (provider_name, model, max(0, p), max(0, c), time.time(), kind,
+                 reservation_id, job_id))
+            if agent_run_id is not None:
+                self.db.execute(
+                    "UPDATE agent_runs SET prompt_tokens = COALESCE(prompt_tokens, 0) + ?, "
+                    "completion_tokens = COALESCE(completion_tokens, 0) + ? WHERE id = ?",
+                    (max(0, p), max(0, c), agent_run_id))
 
     def _record_usage_sync(self, provider_name: str, model: str,
                            prompt_tokens: int, completion_tokens: int) -> None:
@@ -590,6 +596,27 @@ class ProviderManager:
             self._record_usage_sync(provider_name, model, prompt_tokens, completion_tokens)
 
     # -------------------------------------------------------------------- chat
+    def _job_id_for_events(self, expected_job_key: str | None) -> int | None:
+        """P0.5: parse the numeric job id from a ``job:<id>`` binding so the
+        provider layer can publish inference diagnostics onto the job's SSE
+        stream (the manager itself has no job context)."""
+        if not expected_job_key or not expected_job_key.startswith("job:"):
+            return None
+        try:
+            return int(expected_job_key[4:])
+        except ValueError:
+            return None
+
+    def _publish_inference_event(self, job_id: int | None, level: str,
+                                 message: str, data: dict | None = None) -> None:
+        if job_id is None or self.events is None:
+            return
+        try:
+            self.events.publish(job_id, level, message, stage="ai_analysis",
+                                data=data or {})
+        except Exception:
+            pass
+
     async def chat(self, provider_name: str | None, messages: list[Message],
                    model: str | None, *, temperature: float,
                    max_tokens: int, stream_cb: StreamCallback | None = None,
@@ -597,7 +624,8 @@ class ProviderManager:
                    max_retries: int = 2,
                    expected_job_key: str | None = None,
                    expected_snapshot_id: int | None = None,
-                   structured_request: dict | None = None) -> LLMResponse:
+                   structured_request: dict | None = None,
+                   agent_run_id: int | None = None) -> LLMResponse:
         provider = self.get(provider_name)
         if not model:
             model = self.default_model_for(provider.name) or ""
@@ -615,10 +643,15 @@ class ProviderManager:
         reservation = self.reserve_budget(provider.name, est_in + max_tokens)
         sem = self._semaphores[provider.name]
         last_error: ProviderError | None = None
+        event_job_id = self._job_id_for_events(expected_job_key)
+        attempts_used = 0
+        t0 = time.monotonic()
         for attempt in range(max_retries + 1):
             if cancel_event is not None and cancel_event.is_set():
                 self.reconcile_budget(reservation, provider.name, model, "none")
                 raise asyncio.CancelledError("cancelled before inference")
+            attempts_used = attempt + 1
+            dispatched = False
             try:
                 async with sem:
                     if cancel_event is not None and cancel_event.is_set():
@@ -630,46 +663,106 @@ class ProviderManager:
                     self._authorize_inference(provider, model,
                                               expected_job_key=expected_job_key,
                                               expected_snapshot_id=expected_snapshot_id)
+                    dispatched = True
                     response = await provider.chat(
                         messages, model, temperature=temperature,
                         max_tokens=max_tokens, stream_cb=stream_cb,
                         cancel_event=cancel_event,
                         structured_request=structured_request)
-                if response.prompt_tokens or response.completion_tokens:
-                    # CR-033: provider-reported usage reconciled atomically
-                    self.reconcile_budget(reservation, provider.name, model,
-                                          "reported", response.prompt_tokens,
-                                          response.completion_tokens)
-                else:
-                    # CR-033: provider reported NO usage metadata — record
-                    # conservative estimates, disclosed as estimated
-                    self.reconcile_budget(reservation, provider.name, model,
-                                          "estimated", est_prompt=est_in,
-                                          est_completion=max_tokens)
+                reported_in = reported_token_count(response.prompt_tokens)
+                reported_out = reported_token_count(response.completion_tokens)
+                actuals = (reported_in is not None) + (reported_out is not None)
+                kind = ("estimated", "partial", "reported")[actuals]
+                response.prompt_tokens = est_in if reported_in is None else reported_in
+                response.completion_tokens = max_tokens if reported_out is None else reported_out
+                self.reconcile_budget(
+                    reservation, provider.name, model, kind,
+                    response.prompt_tokens, response.completion_tokens,
+                    est_prompt=est_in, est_completion=max_tokens,
+                    job_id=event_job_id, agent_run_id=agent_run_id)
+                response.raw_meta.update(usage_kind=kind, reported_prompt_tokens=reported_in,
+                                         reported_completion_tokens=reported_out,
+                                         prompt_tokens_estimated=reported_in is None,
+                                         completion_tokens_estimated=reported_out is None)
                 return response
             except asyncio.CancelledError:
                 # CR-033: cancellation mid-request → consumption UNKNOWN;
                 # conservative estimate recorded, reservation released once
-                self.reconcile_budget(reservation, provider.name, model, "unknown",
-                                      est_prompt=est_in, est_completion=max_tokens)
+                self.reconcile_budget(reservation, provider.name, model,
+                                      "unknown" if dispatched else "none",
+                                      est_prompt=est_in, est_completion=max_tokens,
+                                      job_id=event_job_id, agent_run_id=agent_run_id)
                 raise
             except ProviderError as exc:
-                self.reconcile_budget(reservation, provider.name, model, "failed_possible",
-                                      est_prompt=est_in, est_completion=max_tokens)
+                # P0.3: deadline expiry is NOT an outage. Retrying a
+                # 600-second timeout up to three times produced job 65's
+                # 30-minute silent stall (3 x 7293+4096 'failed' rows at
+                # 600s intervals). Timeouts surface immediately with
+                # diagnostics; only outage-class failures (endpoint
+                # unreachable / connection refused / connect timeout) retry.
+                timeout_kind = is_timeout_error(exc)
+                usage_state = ("timeout" if timeout_kind else "failed_possible") if dispatched else "none"
+                self.reconcile_budget(reservation, provider.name, model, usage_state,
+                                      est_prompt=est_in, est_completion=max_tokens,
+                                      job_id=event_job_id, agent_run_id=agent_run_id)
                 last_error = exc
-                retryable = isinstance(exc, (ProviderUnavailableError,))
+                retryable = (isinstance(exc, ProviderUnavailableError)
+                             and not timeout_kind)
+                elapsed = int(time.monotonic() - t0)
+                diag = {"provider": provider.name, "model": model,
+                        "attempt": attempts_used, "max_attempts": max_retries + 1,
+                        "elapsed_sec": elapsed,
+                        "prompt_tokens_estimate": est_in,
+                        "max_tokens": max_tokens,
+                        "error": str(exc)[:300],
+                        "kind": "timeout" if timeout_kind else "provider_error"}
+                self._publish_inference_event(
+                    event_job_id, "warning",
+                    f"inference failure: attempt {attempts_used}/"
+                    f"{max_retries + 1} ({diag['kind']}) after {elapsed}s — "
+                    f"{str(exc)[:220]}",
+                    diag)
                 if attempt < max_retries and retryable:
+                    self._publish_inference_event(
+                        event_job_id, "info",
+                        f"retrying {provider.name}/{model} (outage-class "
+                        f"failure {attempts_used}/{max_retries + 1}) after "
+                        "backoff",
+                        {"provider": provider.name, "model": model,
+                         "attempt": attempts_used})
                     await _backoff_sleep(attempt, cancel_event)
                     reservation = self.reserve_budget(provider.name, est_in + max_tokens)
                     continue
                 raise
             except httpx.HTTPError as exc:  # transport layer failure
                 # CR-033: the provider may have processed the request despite
-                # the transport error — record conservative 'failed' usage
-                self.reconcile_budget(reservation, provider.name, model, "failed_possible",
-                                      est_prompt=est_in, est_completion=max_tokens)
-                last_error = ProviderUnavailableError(f"{provider.name}: {type(exc).__name__}: {exc}")
-                if attempt < max_retries:
+                # the transport error — record conservative 'failed' usage.
+                # P0.3: an unmapped raw timeout (a provider that did not run
+                # its own error mapping) is still a deadline expiry: recorded
+                # as kind='timeout' and NOT retried.
+                timeout_kind = is_timeout_error(exc)
+                self.reconcile_budget(reservation, provider.name, model,
+                                      "timeout" if timeout_kind else "failed_possible",
+                                      est_prompt=est_in, est_completion=max_tokens,
+                                      job_id=event_job_id, agent_run_id=agent_run_id)
+                last_error = (ProviderTimeoutError(
+                    f"{provider.name}: request timed out after "
+                    f"{getattr(provider, 'timeout', 0)}s ({type(exc).__name__}) "
+                    "— deadline expiry, not retried")
+                    if timeout_kind else
+                    ProviderUnavailableError(f"{provider.name}: {type(exc).__name__}: {exc}"))
+                self._publish_inference_event(
+                    event_job_id, "warning",
+                    f"inference failure: attempt {attempts_used}/{max_retries + 1} "
+                    f"({'timeout' if timeout_kind else 'transport error'}) — "
+                    f"{str(last_error)[:200]}",
+                    {"provider": provider.name, "model": model,
+                     "attempt": attempts_used, "max_attempts": max_retries + 1,
+                     "elapsed_sec": int(time.monotonic() - t0),
+                     "prompt_tokens_estimate": est_in,
+                     "error": str(last_error)[:300],
+                     "kind": "timeout" if timeout_kind else "transport_error"})
+                if attempt < max_retries and not timeout_kind:
                     await _backoff_sleep(attempt, cancel_event)
                     reservation = self.reserve_budget(provider.name, est_in + max_tokens)
                     continue
@@ -680,11 +773,14 @@ class ProviderManager:
                 # reservation open. Consumption is UNKNOWN (the provider may
                 # have processed the request); reconcile idempotently, then
                 # re-raise the ORIGINAL failure untouched.
-                self.reconcile_budget(reservation, provider.name, model, "unknown",
-                                      est_prompt=est_in, est_completion=max_tokens)
+                self.reconcile_budget(reservation, provider.name, model,
+                                      "unknown" if dispatched else "none",
+                                      est_prompt=est_in, est_completion=max_tokens,
+                                      job_id=event_job_id, agent_run_id=agent_run_id)
                 raise
         self.reconcile_budget(reservation, provider.name, model, "failed_possible",
-                              est_prompt=est_in, est_completion=max_tokens)
+                              est_prompt=est_in, est_completion=max_tokens,
+                              job_id=event_job_id, agent_run_id=agent_run_id)
         raise last_error or ProviderError("inference failed")
 
     def recover_abandoned_reservations(self, max_age: float = 3600.0) -> int:

@@ -20,7 +20,7 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-"tests/*" = ["S101", "B", "E9", "F", "RUF"]  # tests may use assert freely
+"tests/*" = ["S101", "S106", "B", "E9", "F", "RUF"]  # tests may use assert and fixture env-var names
 # Benchmark corpus fixtures are intentionally defective ground truth; their content
 # hashes are part of the benchmark identity, so lint fixes must never alter them.
 "benchmarks/corpus/*" = ["B", "E9", "F", "RUF", "S"]

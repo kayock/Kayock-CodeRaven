@@ -141,6 +141,13 @@ Views.newAudit = async function (el) {
         <div><label>Analyzer override (comma-separated, optional)</label><input id="na-analyzers" placeholder="${esc(installed.slice(0, 3).map(a => a.id).join(", "))}"></div>
         <div><label>Max files in AI scope</label><input id="na-maxfiles" type="number" value="400" min="1" max="20000"></div>
       </div>
+      <label>Specialist selection</label>
+      <select id="na-profile">
+        <option value="">Mode default (Full Repository Audit keeps its full specialist list)</option>
+        <option value="intelligent_audit">Risk-targeted — fewer specialists, prioritized on this repository's risk signals</option>
+        <option value="exhaustive_audit">Exhaustive — every specialist for this mode</option>
+      </select>
+      <p style="color:var(--text-faint);font-size:.78rem;margin:4px 0 0">Risk-targeted applies to THIS audit only; it never silently shrinks a mode's default specialist list.</p>
       <div class="checkbox-line" style="margin-top:12px">
         <input type="checkbox" id="na-runtests"><label for="na-runtests" style="margin:0">
         Authorize repository test execution (sandboxed: offline by default, resource-limited, isolated copy)</label></div>
@@ -185,6 +192,7 @@ Views.newAudit = async function (el) {
       model: el.querySelector("#na-model").value.trim() || null,
       run_tests: el.querySelector("#na-runtests").checked,
       verification: el.querySelector("#na-verify").checked,
+      review_profile: el.querySelector("#na-profile").value || null,
     };
     const res = await API.post("/api/audits", body);
     toast(`Audit #${res.job_id} queued`);
@@ -203,8 +211,8 @@ Views.active = async function (el) {
       <div class="card" id="job-card-${a.id}">
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
           <div><b><a href="#/audit/${a.id}">Audit #${a.id}</a></b> — ${esc(a.repo_name)}
-            <span class="badge purple">${esc(a.mode)}</span> ${jobStatusBadge(a.status)}
-            <div style="color:var(--text-faint);font-size:.8rem">stage: ${esc(a.stage || "—")} · started ${fmtTime(a.started_at)}</div></div>
+            <span class="badge purple">${esc(a.mode)}</span> <span data-status="1">${jobStatusBadge(a.status)}</span>
+            <div data-stage="1" style="color:var(--text-faint);font-size:.8rem">stage: ${esc(a.stage || "—")} · started ${fmtTime(a.started_at)}</div></div>
           <div class="btn-row">
             <button class="btn small" data-act="pause" data-job="${a.id}">Pause</button>
             <button class="btn small" data-act="resume" data-job="${a.id}">Resume</button>
@@ -212,7 +220,7 @@ Views.active = async function (el) {
           </div></div>
         <div style="display:flex;align-items:center;gap:12px;margin-top:10px">
           <div class="progress" style="flex:1"><div style="width:${Math.round((a.progress || 0) * 100)}%"></div></div>
-          <span class="mono" style="font-size:.8rem">${Math.round((a.progress || 0) * 100)}%</span></div>
+          <span class="mono" data-pct="1" style="font-size:.8rem">${Math.round((a.progress || 0) * 100)}%</span></div>
       </div>`).join("") || `<div class="card empty">No active audits.</div>`}
     </div>
     <div id="sse-log-card" class="card" style="display:none"><h3>Live events — job <span id="sse-job"></span></h3>
@@ -228,7 +236,62 @@ Views.active = async function (el) {
     el.querySelector("#sse-job").textContent = "#" + jid;
     App.attachSSE(jid, el.querySelector("#eventlog"));
   }
+  // P0.2: the stage/progress columns are written by the engine DURING each
+  // stage; poll them so the operator sees live movement (the 1.1.5 view
+  // froze at the last completed stage for the whole run).
+  startActivePoll(el);
 };
+
+/* keep the active-audit cards current without a full re-render */
+let activePoll = null;
+function startActivePoll(el) {
+  clearInterval(activePoll);
+  activePoll = setInterval(async () => {
+    if (location.hash !== "#/active" || !document.getElementById("active-list")) {
+      clearInterval(activePoll);
+      activePoll = null;
+      return;
+    }
+    try {
+      const list = await API.get("/api/audits/active");
+      if (location.hash !== "#/active") return;
+      // IR-037 (1.1.17): an EMPTY active collection no longer terminates
+      // monitoring — a job queued one second later must still appear;
+      // polling continues while the view is mounted.
+      // IR-035 (1.1.17): the poll RECONCILES the card set with the server
+      // list — newly queued audits get cards, audits that left the active
+      // set (terminal) have their cards removed; 1.1.16 only updated
+      // cards that already existed and never removed stale ones.
+      const known = new Set(list.map(a => String(a.id)));
+      const rendered = [...document.querySelectorAll("[id^='job-card-']")]
+        .map(c => c.id.replace("job-card-", ""))
+        .filter(id => !id.includes(" "));
+      const added = [...known].filter(id => !rendered.includes(id));
+      const removed = rendered.filter(id => !known.has(id));
+      if (added.length || removed.length) {
+        if (list.length) { Views.active(el); return; }
+        const container = document.getElementById("active-list");
+        if (container && removed.length && !list.length) {
+          container.innerHTML = `<div class="card empty">No active audits.</div>`;
+        }
+        if (!list.length) return;  // keep polling on empty (IR-037)
+      }
+      for (const a of list) {
+        const card = document.getElementById(`job-card-${a.id}`);
+        if (!card) continue;
+        const stageEl = card.querySelector("[data-stage]");
+        if (stageEl) stageEl.textContent = `stage: ${a.stage || "—"} · started ${fmtTime(a.started_at)}`;
+        const bar = card.querySelector(".progress > div");
+        const pct = Math.round((a.progress || 0) * 100);
+        if (bar) bar.style.width = pct + "%";
+        const pctEl = card.querySelector("[data-pct]");
+        if (pctEl) pctEl.textContent = pct + "%";
+        const stEl = card.querySelector("[data-status]");
+        if (stEl) stEl.innerHTML = jobStatusBadge(a.status);
+      }
+    } catch (e) { /* transient network error — keep polling */ }
+  }, 4000);
+}
 
 /* ---------------------------- Audit History ----------------------------- */
 Views.history = async function (el) {
@@ -252,18 +315,50 @@ Views.history = async function (el) {
 /* ------------------------------ Audit detail ---------------------------- */
 Views.audit = async function (el, params) {
   const jid = params[0];
-  const [job, summary, coverage, agents, tests, reports] = await Promise.all([
+  const [job, summary, coverage, agents, tests, reports, inference] = await Promise.all([
     API.get(`/api/audits/${jid}`), API.get(`/api/audits/${jid}/summary`),
     API.get(`/api/audits/${jid}/coverage`), API.get(`/api/audits/${jid}/agents`),
     API.get(`/api/audits/${jid}/tests`).catch(() => []),
-    API.get(`/api/audits/${jid}/reports`)]);
+    API.get(`/api/audits/${jid}/reports`).catch(() => []),
+    API.get(`/api/audits/${jid}/inference`).catch(() => null)]);
   const s = summary.summary || {};
   const cov = coverage;
+  const diag = inference || null;
+  const diagBad = diag && (diag.failed_attempts > 0);
+  const diagHtml = !diag ? "" : `
+    <div class="card" ${diagBad ? 'style="border-color:var(--warn)"' : ""}>
+      <h3>Inference diagnostics</h3>
+      <div style="font-size:.85rem;margin-bottom:6px">
+        attempts recorded: <b>${diag.recent_attempts.length}</b> ·
+        failed: <b>${diag.failed_attempts}</b> ·
+        timeouts (deadline expiry — <b>not retried</b> in 1.1.6): <b>${diag.timeout_attempts}</b>
+      </div>
+      ${diag.recent_attempts.length ? `<div class="table-wrap"><table>
+        <tr><th>Provider</th><th>Model</th><th>Prompt tokens</th><th>Completion tokens</th><th>Kind</th></tr>
+        ${diag.recent_attempts.slice(0, 12).map(a => `<tr>
+          <td class="mono">${esc(a.provider)}</td><td class="mono">${esc(a.model)}</td>
+          <td>${a.prompt_tokens}</td><td>${a.completion_tokens}</td>
+          <td>${a.kind === "timeout" ? '<span class="badge err">timeout</span>' : esc(a.kind || "")}</td></tr>`).join("")}
+      </table></div>` : `<div class="empty">No inference attempts recorded.</div>`}
+    </div>`;
   el.innerHTML = `
     <h1>Audit #${jid} <span class="badge purple">${esc(job.mode)}</span> ${jobStatusBadge(job.status)}</h1>
     <p class="sub">${esc(job.repo_name)} · snapshot ${esc(job.snapshot_id || "—")} ·
+      stage <b>${esc(job.stage || "—")}</b> (${Math.round((job.progress || 0) * 100)}%) ·
       completed stages: ${esc((job.completed_stages || []).join(", ") || "none yet")}</p>
+    ${diagBad ? `<div class="card" style="border-color:var(--warn)"><b>Inference problems:</b>
+      ${diag.timeout_attempts} timeout(s), ${diag.failed_attempts - diag.timeout_attempts} other failure(s).
+      Timeouts are per-request deadline expiries and are NOT retried; failed batches leave the
+      remaining work queued — use "Recover remaining work" below to process it.</div>` : ""}
     ${job.error ? `<div class="card" style="border-color:var(--err)"><b>Error:</b> <span class="mono">${esc(job.error)}</span></div>` : ""}
+    ${["completed", "failed", "cancelled"].includes(job.status) && job.remaining_work_items > 0
+      ? `<div class="card" style="border-color:var(--warn)"><b>Incomplete audit:</b>
+         ${job.remaining_work_items} work item(s) never reached a model (failed batches or a stopped queue).
+         <button class="btn small primary" id="recover-btn" data-job="${jid}">Recover remaining work</button>
+         <span id="recover-msg"></span>
+         <div style="color:var(--text-faint);font-size:.8rem;margin-top:6px">Recovery continues THIS audit: completed batches, findings, verification records and token accounting are preserved; only the remaining items run, then verification and dedup re-run over the combined results.</div></div>`
+      : ""}
+    ${diagHtml}
     <div class="grid cols-4">
       <div class="stat"><div class="label">Total findings</div><div class="value">${job.findings_total}</div></div>
       <div class="stat"><div class="label">Verified defects</div><div class="value">${job.findings_verified}</div></div>
@@ -273,9 +368,11 @@ Views.audit = async function (el, params) {
     <div class="grid cols-2" style="margin-top:14px">
       <div class="card"><h3>Coverage summary</h3>${Views._covTables(cov)}</div>
       <div class="card"><h3>Agent runs</h3>${agents.length ? `<div class="table-wrap" style="border:none"><table>
-        <tr><th>Agent</th><th>Model</th><th>Status</th><th>Calls</th><th>Tokens</th></tr>
-        ${agents.map(a => `<tr><td>${esc(a.agent_role)}</td><td class="mono" style="font-size:.8rem">${esc(a.provider)}/${esc(a.model)}</td>
-          <td>${jobStatusBadge(a.status)}</td><td>${a.calls}</td><td>${a.prompt_tokens}/${a.completion_tokens}</td></tr>`).join("")}
+        <tr><th>Agent</th><th>Model</th><th>Status</th><th>Calls</th><th>Tokens</th><th>Elapsed</th></tr>
+        ${agents.map(a => `<tr><td>${esc(a.agent_role)}${a.error ? ` <span class="badge err" title="${esc(a.error)}">error</span>` : ""}</td>
+          <td class="mono" style="font-size:.8rem">${esc(a.provider)}/${esc(a.model)}</td>
+          <td>${jobStatusBadge(a.status)}</td><td>${a.calls}</td><td>${a.prompt_tokens}/${a.completion_tokens}</td>
+          <td>${a.duration_sec != null ? Math.round(a.duration_sec) + "s" : "—"}</td></tr>`).join("")}
       </table></div>` : `<div class="empty">No AI agents ran${summary && !s.verifier_available ? " (no model configured — deterministic analyzers only)" : ""}.</div>`}</div>
     </div>
     <div class="card"><h3>Severity distribution</h3>${s.by_severity ? Charts.hbars(
@@ -308,6 +405,19 @@ Views.audit = async function (el, params) {
     Views.audit(el, params);
   }, null);
   App.attachSSE(jid, el.querySelector("#eventlog"));
+  const recoverBtn = el.querySelector("#recover-btn");
+  if (recoverBtn) recoverBtn.onclick = () => wrap(async () => {
+    recoverBtn.disabled = true;
+    try {
+      await API.post(`/api/audits/${recoverBtn.dataset.job}/recover`);
+      toast("recovery accepted — remaining work re-queued");
+      Views.audit(el, params);
+    } catch (e) {
+      const msg = el.querySelector("#recover-msg");
+      if (msg) msg.textContent = " recovery refused: " + (e.message || "no remaining work");
+      recoverBtn.disabled = false;
+    }
+  }, null);
 };
 
 Views._covPct = function (cov) {

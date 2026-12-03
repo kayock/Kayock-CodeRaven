@@ -70,10 +70,12 @@ def main() -> int:
 
         # 3. version consistency
         version = (tree / "VERSION").read_text().strip()
-        init = (tree / "coderaven" / "__init__.py").read_text()
-        if f'__version__ = "{version}"' not in init:
-            problems.append(f"VERSION {version!r} inconsistent with "
-                            "coderaven/__init__.py")
+        runtime_version = subprocess.run(
+            [sys.executable, "-c", "import coderaven; print(coderaven.__version__)"],
+            cwd=tree, capture_output=True, text=True, timeout=10,
+        )
+        if runtime_version.returncode != 0 or runtime_version.stdout.strip() != version:
+            problems.append(f"VERSION {version!r} inconsistent with runtime version")
         else:
             print(f"[PASS] version consistency ({version})")
 

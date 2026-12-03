@@ -1,64 +1,58 @@
-# INSTALL_AND_UPGRADE.md
+# Installation and upgrades — 1.1.18
 
-Linux-only for this product line. Windows scripts may exist in tree; **do not use them** for Kayock Station/Portable.
+Automated upgrade scripts are discontinued and unqualified.
+`scripts/upgrade_to_1_1_8.sh` is kept for reference only. It is not a
+release gate and must not be used on a running deployment.
 
-## Fresh install (from GitHub)
+The supported procedure is manual. Details and the isolated-drill steps
+are in `MANUAL_INSTALLATION.md`.
 
-```bash
-git clone https://github.com/kayock/Kayock-CodeRaven.git
-cd Kayock-CodeRaven
-git checkout main   # 1.1.5 handoff commit; see GitHub tags v1.1.5 for the pre-handoff release
-./scripts/install.sh
-```
-
-`scripts/install.sh` creates `.venv`, installs `requirements.txt`, and the `coderaven` CLI.
-
-Alternatively:
+## Fresh installation
 
 ```bash
-python3.12 -m venv .venv   # 3.11+ required; 3.12 recommended
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m coderaven.main   # http://127.0.0.1:8420
+sha256sum -c SHA256SUMS
+unzip Kayock-CodeRaven-1.1.18-RC9-Ubuntu-Portable.zip -d ~/Applications
+cd ~/Applications/Kayock-CodeRaven-1.1.18-RC9-Ubuntu-Portable
+sha256sum -c --quiet SHA256SUMS.sources
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip check
+cp config.sample.yaml coderaven.yaml   # edit host, port, and providers
+.venv/bin/python -m coderaven.main
+curl -s http://127.0.0.1:8420/api/health    # "version": "1.1.18"
 ```
 
-Copy an example provider config to `coderaven.yaml` (gitignored). See `SANITIZED_RUNTIME_CONFIGURATION.md`. Never commit `coderaven.yaml`, `.env`, or `data/`.
+Python 3.12 or later is required. The Station install used Python 3.14.4.
+Optional analyzer tools (`ruff`, `bandit`, and the others listed in the
+README) are detected at runtime.
 
-## Inference backends (operator hardware)
+## Upgrade an existing installation
 
-- **Ollama** on the inference host: `ollama serve`, port 11434. Models already present on Portable must be reused; do not pull replacements unless the operator asks.
-- **llama.cpp** `llama-server` for Bryce only, port **11435** (8080 may be occupied by other lab software). Required flags from this install: `-c 32768 --timeout 600 --sleep-idle-seconds 120 --no-jinja`. `-ngl 0` is the measured CPU path; GPU offload needs operator approval.
-- Point `trusted_lan_endpoints` at that host. Station Ollama should stay `enabled: false` if it is not the intended backend.
+1. Record the running version, `coderaven.yaml`, database path, and
+   service unit.
+2. Stop writers, then take a SQLite backup of the database and a copy of
+   the source tree, virtualenv, and service units.
+3. Extract RC9 into an empty directory. Verify `SHA256SUMS.sources`.
+   Install dependencies into a new virtualenv.
+4. Copy the backup database to a disposable path. Point an isolated
+   configuration at that copy, an unused loopback port, and empty data
+   directories. Start it and confirm health reports 1.1.18, schema
+   migration, integrity, and the original record counts.
+5. Stop the isolated candidate. Stop the live service. Overlay the RC9
+   source onto the installation, leaving `.git`, `data/`, `coderaven.yaml`,
+   and the virtualenv in place. Reinstall requirements into the existing
+   virtualenv.
+6. Start the service. Confirm health, record counts, and the LAN proxy
+   if one fronts the loopback bind.
 
-## Upgrade from an installed 1.1.5 tree
+On Ubuntu Station this migrated schema 33 to 35 and preserved the
+operator database. Keep the backup until the new service has been
+checked. Restore it by stopping the service, unpacking the previous
+tree, replacing `data/coderaven.db` with the SQLite backup, removing
+any `-wal` and `-shm` files, and starting the previous unit.
 
-1. Stop `kayock-coderaven.service` (user systemd) so the DB is idle.  
-2. `git fetch origin && git log HEAD..origin/main` — review.  
-3. `git merge --ff-only origin/main` (or reset to the handoff tag/SHA the operator chose).  
-4. `pip install -r requirements.txt` inside `.venv`.  
-5. Do **not** delete `data/` (jobs, snapshots, findings). Migrations run on startup (`coderaven/db/database.py`).  
-6. Do **not** replace Ollama blobs or the llama.cpp binary as part of a CodeRaven git pull.  
-7. Start the service; `curl -s http://127.0.0.1:8420/api/health` should show `version: 1.1.5` until the version constant is bumped.
+## Not covered
 
-Interrupted jobs: recovery should finalize `cancelling` and re-queue only interrupted running jobs (`coderaven/core/jobs.py`). Confirm with `GET /api/audits/active`.
-
-## Release zip
-
-```bash
-python scripts/package_release.py . 1.1.5
-```
-
-Produces `../Kayock-CodeRaven-1.1.5.zip` and `../SHA256SUMS`. Inner `SHA256SUMS.sources` must verify with zero failures. This zip excludes `data/`, `.venv`, `coderaven.yaml`.
-
-## Analyzers
-
-Optional CLIs: ruff, bandit, semgrep, gitleaks, radon, vulture, pip-audit, osv-scanner, etc. Missing tools must remain `unavailable` with an install hint (job 65 gitleaks). Do not fail the whole audit.
-
-Tests run in `bwrap` when available (`testing.sandbox: bwrap`).
-
-## What not to do
-
-- Do not format or repartition disks; do not copy models off T7 “to tidy up.”
-- Do not publish `data/coderaven.db` or job JSON that contains private source snippets to public GitHub.
-- Do not enable Station Ollama as a fallback.
-- Do not lower `context_length` below 32768 or `timeout` below 600 in yaml as a “performance fix.”
+Service-managed upgrade scripts, native Windows, and a specialist
+security assessment are outside this procedure. Do not treat a
+successful Station startup as that assessment.

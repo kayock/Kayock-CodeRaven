@@ -1,0 +1,50 @@
+{
+  "phase": "after",
+  "deadline_sec": 45.0,
+  "duration_sec": 0.0,
+  "watchdog_reason": null,
+  "published_events": 23,
+  "event_levels": {
+    "warning": 1,
+    "info": 22
+  },
+  "inference_calls": 21,
+  "submitted_estimates_head": [
+    9210,
+    9277,
+    9286,
+    9288,
+    9283
+  ],
+  "splits_budget_enforced": 0,
+  "batches": 21,
+  "failed_batches": 0,
+  "deferred_items": 0,
+  "deferred_reasons_head": [],
+  "completed_items": 23,
+  "work_items_total": 23,
+  "job_progress": 0.4,
+  "job_status": "running",
+  "run_error": null,
+  "agent_status": "completed",
+  "batch_budget": {
+    "feasible": true,
+    "prefill_budget_tokens": 14984,
+    "source_budget_tokens": 11077,
+    "retrieval_budget_tokens": 2500,
+    "fixed_overhead_tokens": 1367,
+    "context_item_budget_tokens": 14984,
+    "time_budget_tokens": 0,
+    "time_feasible": false,
+    "reason": null,
+    "notes": [
+      "time estimate infeasible: 4096-token generation at 8.0 tok/s = 512s + margin 90s exceeds the 600s request timeout; requests are sized to the context-derived capacity instead and may time out (recorded per batch). Restores: raise the provider timeout, lower the generation budget, or supply a measured generation rate above the assumed one."
+    ],
+    "timeout_sec": 600.0,
+    "max_output_tokens": 4096,
+    "gen_rate_assumed_tok_s": 8.0,
+    "gen_rate_measured": false,
+    "gen_time_sec": 512.0,
+    "margin_sec": 90.0
+  }
+}

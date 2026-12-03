@@ -1,0 +1,19 @@
+Environment: Windows, Python 3.14.6, Codex sandbox networking denied
+Test: tests/test_phase2_benchmarks.py::TestProvenance::test_benchmark_record_carries_provenance
+Capture method: faulthandler.dump_traceback_later(8, repeat=True)
+
+Thread stack (repeated on each 8-second capture):
+  File "C:\Python314\Lib\socket.py", line 298 in accept
+  File "C:\Python314\Lib\socket.py", line 633 in _fallback_socketpair
+  File "C:\Python314\Lib\asyncio\proactor_events.py", line 785 in _make_self_pipe
+  File "C:\Python314\Lib\asyncio\proactor_events.py", line 639 in __init__
+  File "C:\Python314\Lib\asyncio\windows_events.py", line 316 in __init__
+  File "C:\Python314\Lib\asyncio\events.py", line 735 in new_event_loop
+  File "C:\Python314\Lib\asyncio\events.py", line 847 in new_event_loop
+  File "C:\Python314\Lib\asyncio\runners.py", line 147 in _lazy_init
+  File "C:\Python314\Lib\asyncio\runners.py", line 60 in __enter__
+  File "C:\Python314\Lib\asyncio\runners.py", line 204 in run
+  File "tests\test_phase2_benchmarks.py", line 170 in test_benchmark_record_carries_provenance
+
+Control: the isolated test passed immediately after Codex local networking was
+permitted. No CodeRaven production change was made for this environment issue.

@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from coderaven.audit.classification import NON_DEFECT_STATUSES
 from coderaven.audit.findings import SEVERITIES, validate_location
 
 log = logging.getLogger("coderaven.audit.filtering")
@@ -102,6 +103,16 @@ class FindingFilterPipeline:
         candidates: list[tuple[int, dict]] = []
         for f in findings:
             uid = f.get("uid") or f"finding-{f.get('id')}"
+            # stage 0 (P1.4): non-defect classifications (style, hygiene,
+            # modernization) never consume AI verification — the rows stay
+            # stored and visible exactly as the analyzer reported them
+            if (f.get("status") or "").lower() in NON_DEFECT_STATUSES:
+                result.decisions.append(FilterDecision(
+                    uid, "priority", False,
+                    "non-defect classification (style/tool hygiene) — "
+                    "retained and visible, not AI-verified"))
+                result.excluded_ids.add(f["id"])
+                continue
             # stage 1: source identity and location
             loc_err = None
             try:
@@ -158,6 +169,13 @@ class FindingFilterPipeline:
             result.survivors.append(f)
         return result
 
+    # categories whose claims are security-relevant (prioritized for the
+    # verification budget ahead of generic code-quality claims)
+    _SECURITY_CATEGORIES = {"security", "sql_injection", "path_traversal",
+                            "xss", "authentication", "authorization",
+                            "injection", "crypto", "secrets", "code_execution",
+                            "dangerous_api", "dependency_vulnerability"}
+
     @staticmethod
     def _priority(f: dict) -> int:
         from coderaven.audit.findings import SEVERITIES, SEVERITY_RANK
@@ -167,6 +185,11 @@ class FindingFilterPipeline:
                       - SEVERITY_RANK.get((f.get("severity") or "low").lower(), 1))
         if f.get("origin_type") == "ai":
             score += 3  # AI claims always need independent verification
+        if (f.get("category") or "").lower() in FindingFilterPipeline._SECURITY_CATEGORIES:
+            # P1.4: meaningful security hypotheses outrank generic quality
+            # claims when the budget is capped (job 65: 8 slots consumed by
+            # style-family rows before any AI claim was considered)
+            score += 4
         if _has_content(f, "evidence"):
             score += 2
         if _has_content(f, "reproduction"):

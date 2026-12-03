@@ -68,6 +68,16 @@ class RepairEngine:
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------ proposal
+    def recover_unregistered_copies(self) -> None:
+        with self.db.transaction():
+            for target in self.work_dir.glob("repair-*"):
+                patch_id = target.name.removeprefix("repair-")
+                if not patch_id.isascii() or not patch_id.isdecimal() or not target.is_dir() or target.is_symlink():
+                    continue
+                row = self.db.query_one("SELECT status FROM patches WHERE id=?", (int(patch_id),))
+                if row is None or row["status"] != "applied":
+                    shutil.rmtree(target)
+
     async def propose(self, finding_id: int, job_id: int, provider: str | None = None,
                       patch_mode: str | None = None) -> int:
         """Generate a patch proposal for a finding; returns patch row id.
@@ -314,7 +324,7 @@ class RepairEngine:
                     except (FileNotFoundError, OSError):
                         errors.append(f"{pf.path}: target content unavailable")
                         continue
-                    current_lines = current.splitlines()
+                    current_lines = current.removesuffix("\n").split("\n") if current else []
                     for h in sec.hunks:
                         ok, why = _check_hunk_applicability(current_lines, h)
                         if not ok:
@@ -332,13 +342,19 @@ class RepairEngine:
         if not row:
             raise ValueError("patch not found")
         out = Path(reports_dir) / f"patch-{patch_id}.patch"
-        out.write_text(row["patch_text"], encoding="utf-8")
+        out.write_bytes(row["patch_text"].encode("utf-8"))
         self.db.update("patches", patch_id, {"export_path": str(out)})
         return str(out)
 
     # -------------------------------------------------------------- apply
     _apply_locks: dict[int, threading.Lock] = {}
     _apply_locks_guard = threading.Lock()
+
+    def _record_failed_application(self, patch_id: int) -> None:
+        self.db.execute(
+            "UPDATE patches SET status='failed' WHERE id=? "
+            "AND (status IS NULL OR status NOT IN ('applied', 'rejected'))", (patch_id,),
+        )
 
     def apply(self, patch_id: int, approve: bool) -> dict:
         """Apply a patch in a DISPOSABLE isolated working copy.
@@ -354,7 +370,33 @@ class RepairEngine:
         if not row:
             raise ValueError("patch not found")
         if not approve:
-            self.db.update("patches", patch_id, {"status": "rejected"})
+            # CR-155: rejection participates in the SAME per-patch
+            # synchronization as application — the 1.1.10 free-running
+            # UPDATE raced the applier's post-lock re-check and could
+            # produce contradictory terminal states (rejected patch
+            # applied / applied patch rejected)
+            with self._apply_locks_guard:
+                lock = self._apply_locks.setdefault(patch_id,
+                                                    threading.Lock())
+            with lock:
+                row = self.db.query_one(
+                    "SELECT * FROM patches WHERE id = ?", (patch_id,))
+                if not row:
+                    raise ValueError("patch not found")
+                current = row["status"] if "status" in row.keys() else None
+                if current == "applied":
+                    return {"applied": True, "status": "applied",
+                            "rejected": False,
+                            "note": "cannot reject: patch is already "
+                                    "APPLIED (immutable terminal state)"}
+                changed = self.db.execute_rowcount(
+                    "UPDATE patches SET status = 'rejected' WHERE id = ? "
+                    "AND status != 'applied'", (patch_id,))
+                if changed == 0:
+                    return {"applied": True, "status": "applied",
+                            "rejected": False,
+                            "note": "cannot reject: patch became applied "
+                                    "during synchronization"}
             return {"applied": False, "status": "rejected",
                     "note": "explicit approval required — nothing was modified"}
         with self._apply_locks_guard:
@@ -365,6 +407,24 @@ class RepairEngine:
             row = self.db.query_one("SELECT * FROM patches WHERE id = ?", (patch_id,))
             if not row:
                 raise ValueError("patch not found")
+            # CR-161: patch validation binds patch content to the snapshot;
+            # applying against a corrupted snapshot would validate diffs
+            # against source that no longer matches the manifest
+            try:
+                # the patches table carries no snapshot_id — bind through
+                # the patch's job row (jobs.snapshot_id)
+                _jrow = self.db.query_one(
+                    "SELECT snapshot_id FROM jobs WHERE id = ?", (row["job_id"],))
+                _sid = _jrow["snapshot_id"] if _jrow else None
+                if _sid:
+                    _vi = self.snap.verify_snapshot_integrity(int(_sid))
+                    if _vi is not None:
+                        return {"applied": False, "status": "integrity_failed",
+                                "error": f"snapshot {_sid} integrity check "
+                                         f"failed ({_vi.get('reason')}) — "
+                                         "patch application refused"}
+            except Exception:
+                pass  # integrity check is advisory when snapshot unavailable
             current_status = row["status"] if "status" in row.keys() else None
             if current_status == "applied":
                 return {"applied": False, "status": "applied",
@@ -391,7 +451,7 @@ class RepairEngine:
                 raise ValueError("patch finding not found")
             sections, problems = _parse_unified_diff(row["patch_text"])
             if problems:
-                self.db.update("patches", patch_id, {"status": "failed"})
+                self._record_failed_application(patch_id)
                 return {"applied": False, "status": "failed",
                         "error": ("validated patch no longer parses: "
                                   + "; ".join(problems))[:800]}
@@ -411,7 +471,7 @@ class RepairEngine:
                                                 target_manifest,
                                                 finding_row["snapshot_id"])
             if recomputed != expected_hash:
-                self.db.update("patches", patch_id, {"status": "failed"})
+                self._record_failed_application(patch_id)
                 return {"applied": False, "status": "failed",
                         "error": "approved patch content or target metadata "
                                  "changed since validation — integrity "
@@ -420,12 +480,15 @@ class RepairEngine:
                 "SELECT snapshot_id FROM findings WHERE id = ?", (row["finding_id"],))
             snapshot_id = finding["snapshot_id"]
             source = self.snap.snapshot_dir(snapshot_id)
-            staging = self.work_dir / f"repair-stage-{patch_id}-{int(time.time() * 1000)}"
+            from tempfile import TemporaryDirectory
+
+            stage_owner = TemporaryDirectory(prefix=f"repair-stage-{patch_id}-", dir=self.work_dir)
+            staging = Path(stage_owner.name) / "copy"
             target = self.work_dir / f"repair-{patch_id}"
             try:
                 shutil.copytree(source, staging, symlinks=False)
                 patch_file = staging / "_coderaven.patch"
-                patch_file.write_text(row["patch_text"], encoding="utf-8")
+                patch_file.write_bytes(row["patch_text"].encode("utf-8"))
 
                 def _run_git(*args):
                     return subprocess.run(["git", *args], cwd=staging,
@@ -441,7 +504,7 @@ class RepairEngine:
                                           str(patch_file)], cwd=staging,
                                          capture_output=True, text=True, timeout=60)
                     if dry.returncode != 0:
-                        self.db.update("patches", patch_id, {"status": "failed"})
+                        self._record_failed_application(patch_id)
                         return {"applied": False, "status": "failed",
                                 "error": ("patch does not apply cleanly: "
                                           + (check.stderr or dry.stderr or ""))[:800]}
@@ -450,14 +513,14 @@ class RepairEngine:
                                             text=True, timeout=60)
                     if actual.returncode != 0:
                         # CR-063: the ACTUAL application result decides
-                        self.db.update("patches", patch_id, {"status": "failed"})
+                        self._record_failed_application(patch_id)
                         return {"applied": False, "status": "failed",
                                 "error": ("dry run succeeded but actual application "
                                           "FAILED: " + (actual.stderr or actual.stdout))[:800]}
                 else:
                     actual = _run_git("apply", str(patch_file))
                     if actual.returncode != 0:
-                        self.db.update("patches", patch_id, {"status": "failed"})
+                        self._record_failed_application(patch_id)
                         return {"applied": False, "status": "failed",
                                 "error": ("dry run succeeded but actual application "
                                           "FAILED: " + (actual.stderr or actual.stdout))[:800]}
@@ -499,7 +562,7 @@ class RepairEngine:
                     action = ("delete" if s.is_delete else
                               "create" if s.is_create else "modify")
                     if p in approved_ops and approved_ops[p] != action:
-                        self.db.update("patches", patch_id, {"status": "failed"})
+                        self._record_failed_application(patch_id)
                         return {"applied": False, "status": "failed",
                                 "error": f"conflicting approved operations for {p!r}"}
                     approved_ops[p] = action
@@ -524,36 +587,47 @@ class RepairEngine:
                     if action == "modify" and p not in modified:
                         problems.append(f"approved modification of {p!r} did not happen")
                 if problems:
-                    self.db.update("patches", patch_id, {"status": "failed"})
+                    self._record_failed_application(patch_id)
                     return {"applied": False, "status": "failed",
                             "error": ("application result disagrees with the "
                                       "approved patch scope: "
                                       + "; ".join(problems))[:800]}
                 # (CR-075: all scope disagreement is reported through the
                 # unified `problems` list above)
-                # promote the verified working copy atomically
-                if target.exists():
-                    shutil.rmtree(target)
-                shutil.move(str(staging), str(target))
+                published = False
+                try:
+                    with self.db.transaction():
+                        current = self.db.query_one("SELECT status FROM patches WHERE id=?", (patch_id,))
+                        if not current or current["status"] in ("applied", "rejected"):
+                            return {"applied": False, "status": current["status"] if current else "missing"}
+                        if target.exists():
+                            shutil.rmtree(target)
+                        patch_file.unlink()
+                        staging.rename(target)
+                        published = True
+                        self.db.update("patches", patch_id, {"status": "applied",
+                                                             "applied_at": time.time(),
+                                                             "target_path": str(target)})
+                except BaseException:
+                    if published:
+                        with self.db.transaction():
+                            current = self.db.query_one(
+                                "SELECT status FROM patches WHERE id=?", (patch_id,))
+                            if current and current["status"] != "applied":
+                                shutil.rmtree(target, ignore_errors=True)
+                    raise
             except subprocess.TimeoutExpired:
-                self.db.update("patches", patch_id, {"status": "failed"})
+                self._record_failed_application(patch_id)
                 return {"applied": False, "status": "failed",
                         "error": "patch application timed out (bounded subprocess)"}
             except Exception as exc:
                 # quarantine: the staging copy is discarded, nothing promoted
                 shutil.rmtree(staging, ignore_errors=True)
-                self.db.update("patches", patch_id, {"status": "failed"})
+                self._record_failed_application(patch_id)
                 return {"applied": False, "status": "failed",
                         "error": f"{type(exc).__name__}: {exc}"[:800]}
             finally:
-                try:
-                    patch_file.unlink(missing_ok=True)
-                except (NameError, UnboundLocalError):
-                    pass
-                shutil.rmtree(staging, ignore_errors=True)
-            self.db.update("patches", patch_id, {"status": "applied",
-                                                 "applied_at": time.time(),
-                                                 "target_path": str(target)})
+                stage_owner.cleanup()
             return {"applied": True, "status": "applied", "working_copy": str(target),
                     "note": "applied in isolated copy; original repository untouched. "
                             "Run a targeted verification audit on the working copy next."}
@@ -618,6 +692,8 @@ def _check_hunk_applicability(current_lines: list[str], hunk: dict) -> tuple[boo
     start. Substring or individual-line presence is never sufficient: every
     context and removed line must match at the intended location."""
     old_start = hunk["old_start"]
+    if old_start == 0 and not current_lines and hunk["old_count"] == 0:
+        old_start = 1
     if old_start < 1 or old_start > len(current_lines) + 1:
         return False, f"hunk old start {old_start} outside the file ({len(current_lines)} lines)"
     pos = old_start - 1
@@ -647,7 +723,7 @@ def _parse_unified_diff(diff_text: str) -> tuple[list[DiffSection], list[str]]:
     and new target, git rename/copy metadata and per-hunk line accounting.
     Returns (sections, problems)."""
     problems: list[str] = []
-    lines = diff_text.splitlines()
+    lines = diff_text.removesuffix("\n").split("\n")
     sections: list[DiffSection] = []
     sec: DiffSection | None = None
     in_hunk = False
@@ -676,6 +752,33 @@ def _parse_unified_diff(diff_text: str) -> tuple[list[DiffSection], list[str]]:
             if sec is not None:
                 sec.git_metadata["deleted_file"] = True
             in_hunk = False
+        elif (in_hunk and hunk is not None
+              and ln.startswith(("--- ", "+++ ", "@@"))
+              and (sum(1 for t, _l in hunk["lines"] if t in (" ", "-")) < hunk["old_count"]
+                   or sum(1 for t, _l in hunk["lines"] if t in (" ", "+")) < hunk["new_count"])):
+            # IR-031 (1.1.17): source content that RESEMBLES patch headers
+            # (a deleted line whose text starts with '-- ', an added hunk
+            # header, etc.) used to be parsed as a NEW FILE SECTION while
+            # the current hunk still expected lines — the deletion was
+            # misinterpreted and the diff declared malformed. While the
+            # hunk has not consumed its declared counts, header-looking
+            # lines are HUNK CONTENT ('-'-prefixed deletions, '+'-prefixed
+            # additions, '@' context); a genuinely new section can only
+            # start once the hunk is satisfied.
+            consumed_old = sum(1 for t, _ in hunk["lines"] if t in (" ", "-"))
+            consumed_new = sum(1 for t, _ in hunk["lines"] if t in (" ", "+"))
+            if consumed_old < hunk["old_count"] or \
+                    consumed_new < hunk["new_count"]:
+                # strip exactly ONE diff-prefix character: the line's
+                # remaining text is the SOURCE content it carries
+                if ln.startswith("--- "):
+                    hunk["lines"].append(("-", ln[1:]))
+                elif ln.startswith("+++ "):
+                    hunk["lines"].append(("+", ln[1:]))
+                else:  # '@@ ...' text inside a hunk is context
+                    hunk["lines"].append((" ", ln[1:]))
+                # no continue: fall through to the shared line advance
+                # (this branch lives inside the while-loop body)
         elif ln.startswith("--- "):
             # a --- header for an ALREADY-COMPLETE section starts a NEW file
             # section (multi-section diffs separated by comments); a second

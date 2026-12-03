@@ -41,3 +41,8 @@ github:
 
 reports:
   output_dir: "data/reports"
+
+# P3.1: how long Ollama keeps model weights resident between calls
+# ("5m" default avoids reloading between sequential specialists;
+#  "0" restores the 1.1.5 unload-after-call behavior)
+# keep_alive: "5m"

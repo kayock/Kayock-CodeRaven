@@ -1,0 +1,37 @@
+{
+  "phase": "before",
+  "deadline_sec": 45.0,
+  "duration_sec": 2.5,
+  "watchdog_reason": "event cap 4000 reached",
+  "published_events": 4359,
+  "event_levels": {
+    "info": 2180,
+    "warning": 2179
+  },
+  "inference_calls": 0,
+  "submitted_estimates_head": [],
+  "splits_budget_enforced": 4378,
+  "batches": 0,
+  "failed_batches": 0,
+  "deferred_items": 0,
+  "deferred_reasons_head": [],
+  "completed_items": 0,
+  "work_items_total": 23,
+  "job_progress": 0.99,
+  "job_status": "running",
+  "run_error": null,
+  "agent_status": "interrupted",
+  "batch_budget": {
+    "timeout_sec": 600.0,
+    "max_output_tokens": 4096,
+    "gen_rate_assumed_tok_s": 8.0,
+    "gen_rate_measured": false,
+    "gen_time_sec": 512.0,
+    "margin_sec": 90.0,
+    "prefill_budget_tokens": 1200,
+    "context_item_budget_tokens": 14984,
+    "fixed_overhead_tokens": 1200,
+    "retrieval_budget_tokens": 0,
+    "source_budget_tokens": 600
+  }
+}

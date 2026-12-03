@@ -878,8 +878,9 @@ class TestPatchScopeManifests:
             res = real_run(*args, **kwargs)
             target = Path(ctx.repair.work_dir)
             for d in sorted(target.glob("repair-stage-*"), key=lambda p: p.stat().st_mtime):
-                f = d / "requirements.txt"
-                if not f.exists() and (d / "app").exists():
+                working_copy = d / "copy"
+                f = working_copy / "requirements.txt"
+                if not f.exists() and (working_copy / "app").exists():
                     f.write_text("flask==2.0.1\n")
             return res
 

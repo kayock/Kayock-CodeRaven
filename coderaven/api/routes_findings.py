@@ -70,8 +70,24 @@ def list_findings(job_id: int | None = None, snapshot_id: int | None = None,
         item["presentation"] = pres.to_dict()
         out.append(item)
     if tier:
-        out = [item for item in out if item["presentation"]["tier"] == tier]
+        # CA-Q8: the presentation tier is computed in Python AFTER the SQL
+        # limit/offset, so counting the filtered page reports the page size
+        # as the total and breaks pagination for filtered views. Count the
+        # tier-matched total over ALL matching rows, then paginate.
+        all_rows = ctx.db.query(
+            # security-audit justification: only internal identifiers interpolated; user values always bound via '?' params
+            f"SELECT id, uid, job_id, snapshot_id, title, severity, confidence, status, category, "  # nosec
+            f"file_path, line_start, line_end, origin_type, origin_agent, origin_tool, merged_count, "
+            f"created_at FROM findings {where} ORDER BY {order}",
+            params)
+        out = []
+        for r in all_rows:
+            item = dict(r)
+            item["presentation"] = present_tier(item).to_dict()
+            if item["presentation"]["tier"] == tier:
+                out.append(item)
         total = len(out)
+        out = out[offset:offset + limit]
     return {"total": total, "findings": out}
 
 

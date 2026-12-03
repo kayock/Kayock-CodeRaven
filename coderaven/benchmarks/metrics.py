@@ -111,13 +111,15 @@ def compute_metrics(inp: MetricInputs) -> dict:
            "matched_count / ground_truth_count", "seeded ground-truth defects")
     define("strict_precision",
            _ratio(inp.matched_count,
-                  (inp.matched_count or 0) + (inp.false_positives or 0)),
+                  (inp.matched_count or 0) + inp.false_positives
+                  if inp.false_positives is not None else None),
            "matched / (matched + false_positives)",
            "matched + false positives (COMPLETE ground truth only)")
     define("adjudicated_precision",
            _ratio(inp.matched_count,
                   (inp.matched_count or 0) + (inp.false_positives or 0)
-                  + (inp.unresolvable or 0)),
+                  + (inp.unresolvable or 0)
+                  if inp.false_positives is not None else None),
            "matched / (matched + false_positives + unresolvable)",
            "all unmatched claims adjudicated false under incomplete ground truth")
     define("false_positive_count", inp.false_positives,
@@ -125,13 +127,18 @@ def compute_metrics(inp: MetricInputs) -> dict:
     define("false_positive_rate_on_claims",
            _ratio(inp.false_positives, inp.claims_total),
            "false_positives / claims_total", "all non-info claims")
+    # IR-016 (1.1.17): the clean-control false-alarm RATE divides by the
+    # number of controls — 1.1.16 divided by the constant 1, which made a
+    # raw claim COUNT masquerade as a rate and could not be compared
+    # across differently-sized control sets.
     clean_full = inp.clean_claims_full if inp.clean_full_scan_cases else None
     define("false_positive_rate_clean_controls",
-           _ratio(clean_full, 1) if inp.clean_full_scan_cases else None,
-           "claims_on_full_scan_clean_controls / (that case set is the unit)",
+           _ratio(clean_full, inp.clean_full_scan_cases or None),
+           "claims_on_full_scan_clean_controls / clean_full_scan_cases",
            "clean controls with FULL analyzer scans (CR-098)")
     if inp.clean_full_scan_cases:
-        fp_per_kloc_clean = _ratio(inp.clean_claims_full, 1)
+        fp_per_kloc_clean = _ratio(inp.clean_claims_full,
+                                   inp.clean_full_scan_cases)
         define("false_alarms_per_clean_control", fp_per_kloc_clean,
                "clean_claims_full / clean_full_scan_cases",
                "full-scan clean controls")
@@ -142,11 +149,16 @@ def compute_metrics(inp: MetricInputs) -> dict:
     define("false_alarms_per_kloc", _ratio(inp.false_positives, inp.loc_total / 1000.0
                                            if inp.loc_total else None),
            "false_positives / (loc_total / 1000)", "thousands of lines audited")
-    tp = inp.matched_count or 0
-    fp = inp.false_positives or 0
-    define("f1", (_ratio(2 * tp, 2 * tp + fp) if (tp or fp) else None),
-           "2*matched / (2*matched + false_positives)",
-           "2*matched + false positives (harmonic mean of recall & precision)")
+    tp = inp.matched_count
+    fp = inp.false_positives
+    total = inp.ground_truth_count
+    f1 = None
+    if tp is not None and fp is not None and total is not None:
+        fn = max(0, total - tp)
+        f1 = _ratio(2 * tp, 2 * tp + fp + fn)
+    define("f1", f1,
+           "2*matched / (2*matched + false_positives + false_negatives)",
+           "2*matched + false positives + false negatives")
     define("duplicate_finding_rate",
            _ratio(inp.duplicates, inp.claims_total),
            "duplicates / claims_total", "all non-info claims")
@@ -175,7 +187,7 @@ def compute_metrics(inp: MetricInputs) -> dict:
     define("structured_output_recovery_success",
            _ratio(inp.structured_recovered,
                   (inp.structured_attempts or 0) - (inp.structured_first_pass or 0)
-                  if inp.structured_attempts is not None else None),
+                  if inp.structured_attempts is not None and inp.structured_first_pass is not None else None),
            "recovered / (attempts - first_pass)", "failed first attempts")
     define("invalid_response_rate",
            _ratio(inp.structured_invalid, inp.structured_attempts),
@@ -218,22 +230,31 @@ def compute_metrics(inp: MetricInputs) -> dict:
 
 
 def aggregate_metrics(per_case: list[dict]) -> dict:
-    """Aggregate per-case metric dicts. Only DEFINED values aggregate; if any
-    contributing case has the metric undefined the aggregate is undefined for
-    that metric (no silent zeros)."""
+    """Macro mean for ratios, sum for counts/costs, max for peak memory.
+
+    Micro recall pools the underlying matched and seeded counts. Unknown
+    contributing values propagate instead of substituting zeros.
+    """
     if not per_case:
         return {}
-    keys = [k for k, v in per_case[0].items()
-            if isinstance(v, dict) and "value" in v]
     out: dict[str, object] = {}
-    for k in keys:
-        values = [c[k]["value"] for c in per_case]
-        if all(isinstance(v, (int, float)) and v is not None for v in values):
-            if k in {"benchmark_completion_rate", "false_positive_rate_on_claims"}:
-                # mean of rates only when every case defined them
-                out[k] = sum(values) / len(values)
-            else:
-                out[k] = sum(values)
+    for name, first in per_case[0].items():
+        if not isinstance(first, dict) or "value" not in first:
+            continue
+        values = [case.get(name, {}).get("value") for case in per_case]
+        if not all(isinstance(value, (int, float)) for value in values):
+            out[name] = None
+        elif name == "peak_memory_mb":
+            out[name] = max(values)
+        elif "/" in first.get("formula", ""):
+            out[name] = sum(values) / len(values)
         else:
-            out[k] = None  # undefined stays undefined
+            out[name] = sum(values)
+
+    inputs = [case.get("inputs_used", {}) for case in per_case]
+    matched = [item.get("matched_count") for item in inputs]
+    seeded = [item.get("ground_truth_count") for item in inputs]
+    out["micro_seeded_defect_recall"] = (
+        _ratio(sum(matched), sum(seeded))
+        if all(value is not None for value in matched + seeded) else None)
     return out

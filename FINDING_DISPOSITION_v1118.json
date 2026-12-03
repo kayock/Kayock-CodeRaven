@@ -1,0 +1,881 @@
+{
+  "dispositions": {
+    "IR-002": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "CONTINUE-FROM-HERE.md rewritten; CR-104..CR-115 integration annotation preserved (test verified).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_cr104_115.TestCR115Checkpoints.test_checkpoint_documents_integration_state"
+    },
+    "IR-003": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "stale qualification docs archived to docs/archive-1.1.16/.",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "Verified archived qualification documents exist under docs/archive-1.1.16."
+    },
+    "IR-006": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "close() rolls back open transactions. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDatabaseLifecycleIR006_007_008.test_close_rolls_back_open_transaction_never_commits"
+    },
+    "IR-007": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "terminal closure + DatabaseClosedError. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDatabaseLifecycleIR006_007_008.test_close_is_terminal_use_after_close_raises"
+    },
+    "IR-008": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "open/close diagnostics + fingerprints. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDatabaseLifecycleIR006_007_008.test_closed_error_carries_closer_diagnostics"
+    },
+    "IR-009": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "deterministic regression-test selection. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_cr104_115.TestCR107StructuredPatchGeneration.test_propose_apply_full_workflow"
+    },
+    "IR-010": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "analyzer prerequisites validated. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "optional-prerequisite.xml records the expected skip with Bandit absent from PATH.",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-011": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "zero-executed passes rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestBenchmarkAndQualificationIR011_012_013_016_017_018.test_zero_and_negative_counts_rejected"
+    },
+    "IR-012": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "qualification detection mirrors runners. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_nested_playwright_detector_parity. Qualification and runner select the same nested alternate JS/TS config with explicit --config. Selection of one config per invocation remains intentional.",
+      "rc2_status": "PARTIAL_REVALIDATION",
+      "rc2_evidence": "final-focused.xml::.test_ir012_framework_detection_supported_setup",
+      "rc2_remaining_limitation": "Root manifests and nested Python test parity observed; nested or alternate Playwright config paths remain open."
+    },
+    "IR-013": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "negative counts rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestBenchmarkAndQualificationIR011_012_013_016_017_018.test_zero_and_negative_counts_rejected"
+    },
+    "IR-014": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "static coverage not overstated. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir014_unknown_analyzer_completion_partial"
+    },
+    "IR-015": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "credit limited to delivered spans. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir015_acknowledgement_requires_delivery",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-016": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "clean-control rate denominator fixed. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestBenchmarkAndQualificationIR011_012_013_016_017_018.test_clean_control_rate_denominator"
+    },
+    "IR-017": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "distance-minimizing matching. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestBenchmarkAndQualificationIR011_012_013_016_017_018.test_matching_prefers_closer_localization"
+    },
+    "IR-018": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "absent ground truth unresolvable. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestBenchmarkAndQualificationIR011_012_013_016_017_018.test_absent_ground_truth_is_not_clean"
+    },
+    "IR-019": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "recovery dedup. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestJobSchedulingIR019_020_021.test_recovery_schedules_recovered_job_once"
+    },
+    "IR-020": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "init failure releases slot. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestJobSchedulingIR019_020_021.test_engine_init_failure_releases_capacity"
+    },
+    "IR-021": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "idempotent dispatch. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestJobSchedulingIR019_020_021.test_duplicate_wakeup_never_runs_two_engines"
+    },
+    "IR-022": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "interrupted stream rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestProviderContractIR022_023_024.test_interrupted_stream_not_accepted"
+    },
+    "IR-023": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "protocol errors classified. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestProviderContractIR022_023_024.test_protocol_error_raises"
+    },
+    "IR-024": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "error bodies classified. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Non-streaming OpenAI-compatible HTTP 200 error without choices now raises a provider request error in the mock transport regression."
+    },
+    "IR-025": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "arrays kept whole. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestStructuredOutputIR025_026_027.test_array_extraction_keeps_all_elements"
+    },
+    "IR-026": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "repair syntax-only. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestStructuredOutputIR025_026_027.test_repair_never_modifies_valid_evidence"
+    },
+    "IR-027": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "recovery tokens correct. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestStructuredOutputIR025_026_027.test_recovery_tokens_exclude_first_pass"
+    },
+    "IR-028": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "report caps removed. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestReportCompletenessIR028_029.test_markdown_lists_all_findings"
+    },
+    "IR-029": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "HTML limitations. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestReportCompletenessIR028_029.test_html_lists_all_findings_and_limitations"
+    },
+    "IR-030": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "GNU no-EOL markers. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Byte round trip first reproduced a missing marker on header-shaped EOF text, then passed all six cases."
+    },
+    "IR-031": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "header-shaped content. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Parser and diff generator validated on header-shaped payload with LF, CRLF and missing trailing LF."
+    },
+    "IR-032": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "validation==application diff. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Generated diff applied through native Git and output bytes checked in six cases."
+    },
+    "IR-033": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "completion gates mandatory stages. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir033_034_terminal_gate[missing-failed]"
+    },
+    "IR-034": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "late cancellation honored. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir033_034_terminal_gate[cancel-cancelled]"
+    },
+    "IR-035": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "dashboard reconciles jobs. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "Firefox active-list control observed empty, appeared and removed without navigation.",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-036": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "overflow recorded + self-heal. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestEventDeliveryIR036.test_stream_replays_gap_after_overflow"
+    },
+    "IR-037": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "empty collection keeps monitoring. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "Firefox active-list control observed empty, appeared and removed without navigation.",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-038": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "all duplicate pairs counted. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir038_all_pairs"
+    },
+    "IR-039": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "relative imports resolve. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir039_relative_levels"
+    },
+    "IR-040": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "side-effect imports. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1118_regressions.test_js_side_effect_import_after_newline"
+    },
+    "IR-041": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "single-line Go imports. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1118_regressions.test_all_go_import_blocks_are_processed"
+    },
+    "IR-042": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "bounded streaming reads. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1118_regressions.test_ir042_safe_read_is_bounded"
+    },
+    "IR-043": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "lazy window scan. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir043_duplicate_window_bound",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-044": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "omission records. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestContextAndBudgetIR044_045_067.test_unreadable_mandatory_file_recorded_as_omission"
+    },
+    "IR-045": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "budget-respecting segmentation. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestContextAndBudgetIR044_045_067.test_segmentation_never_exceeds_item_budget"
+    },
+    "IR-046": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "REPEATED RETRIEVAL: addressed via the IR-055 cache-identity contract + lazy FTS rebuild; a dedicated re-retrieval counter repro remains open. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED",
+      "v1118_evidence": "CountingSnapshot test observes one complete source retrieval and one line split for two ranges from one file."
+    },
+    "IR-047": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "architecture languages populated. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1118_regressions.test_architecture_components_report_languages"
+    },
+    "IR-048": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "RRF dedupe. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestRetrievalIR048_049_050_051_053_054.test_duplicate_channel_results_do_not_distort_rrf"
+    },
+    "IR-049": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "valid coordinates. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestRetrievalIR048_049_050_051_053_054.test_not_delivered_range_is_not_reversed"
+    },
+    "IR-050": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "malformed envelopes are misses. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestRetrievalIR048_049_050_051_053_054.test_malformed_cache_envelope_is_a_miss"
+    },
+    "IR-051": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "manifest honesty. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestRetrievalIR048_049_050_051_053_054.test_truncated_manifest_agrees_with_content"
+    },
+    "IR-052": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "lazy FTS rebuild. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_existing_retriever_populates_empty_fts. A live retriever notices an emptied FTS table and repopulates it in a transaction.",
+      "rc2_status": "PARTIAL_REVALIDATION",
+      "rc2_evidence": "final-focused.xml::.test_ir052_rebuild_empty_index_on_new_retriever",
+      "rc2_remaining_limitation": "A new retriever rebuilt an existing empty FTS table. A live instance does not perform an equivalent rebuild."
+    },
+    "IR-053": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "outgoing deps retrieved. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestRetrievalIR048_049_050_051_053_054.test_graph_channel_returns_both_directions"
+    },
+    "IR-054": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "symbol-centered windows. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_symbol_beyond_previous_source_window. The indexed symbol and physical line extent are recovered beyond the old source prefix.",
+      "rc2_status": "PARTIAL_REVALIDATION",
+      "rc2_evidence": "final-focused.xml::.test_ir054_symbol_window_includes_symbol",
+      "rc2_remaining_limitation": "Verified the symbol-centered window primitive. Symbols beyond the bounded retrieval bytes were not qualified."
+    },
+    "IR-055": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "PARSER_VERSION fingerprints. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir055_stale_dependency_cache"
+    },
+    "IR-056": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "exact-line identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDedupIdentityIR056_057_058_059_060.test_distinct_lines_never_share_dedup_key"
+    },
+    "IR-057": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "case-preserving identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDedupIdentityIR056_057_058_059_060.test_case_sensitive_paths_have_distinct_identity"
+    },
+    "IR-058": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "coordinate validation + migration 35. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_invalid_legacy_coordinate_values and test_coordinate_migration_preserves_unknown_and_verifier_checks_values. Invalid coordinates remain unknown across migration 34→35, with rerun and bounds controls. Browser and installer drills exercised schemas 25, 29 and 34→35.",
+      "rc2_status": "PARTIAL_REVALIDATION",
+      "rc2_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDedupIdentityIR056_057_058_059_060.test_invalid_coordinates_detected",
+      "rc2_remaining_limitation": "Coordinate guard passed; separate synthetic schema migrations reached schema 35."
+    },
+    "IR-059": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "canonical path identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDedupIdentityIR056_057_058_059_060.test_canonical_spellings_share_identity"
+    },
+    "IR-060": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "cross-fingerprint similarity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestDedupIdentityIR056_057_058_059_060.test_similarity_layer_compares_across_fingerprints"
+    },
+    "IR-061": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "full provider cache identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestVerificationIR061_062_063.test_cache_key_includes_provider_and_evidence"
+    },
+    "IR-062": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "evidence invalidates verdict cache. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestVerificationIR061_062_063.test_cache_key_includes_provider_and_evidence"
+    },
+    "IR-063": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "token-boundary grounding. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestVerificationIR061_062_063.test_partial_token_evidence_not_grounded"
+    },
+    "IR-064": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "legacy_unresolved. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestHistoricalComparisonIR064_065_066.test_unmatched_legacy_not_counted_resolved"
+    },
+    "IR-065": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "one prior per current. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_legacy_prior_consumed_once. A prior row is consumed at most once across exact and fallback matching.",
+      "rc2_status": "PARTIAL_REVALIDATION",
+      "rc2_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestHistoricalComparisonIR064_065_066.test_one_prior_matches_one_current",
+      "rc2_remaining_limitation": "Stable fingerprints enforce one-to-one matching. Inspection identified an absent consumed-prior check in the legacy fallback."
+    },
+    "IR-066": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "exclusive totals. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestHistoricalComparisonIR064_065_066.test_totals_are_exclusive"
+    },
+    "IR-067": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "non-negative allocations. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestContextAndBudgetIR044_045_067.test_negative_retrieval_cannot_inflate_source"
+    },
+    "IR-068": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "no LIMIT 500. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir068_069_070_large_comparisons"
+    },
+    "IR-069": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "fingerprint identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir068_069_070_large_comparisons"
+    },
+    "IR-070": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "no collection caps. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir068_069_070_large_comparisons"
+    },
+    "IR-071": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "inconclusive != refuted. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestMultiAgentIR071_072_073_074.test_inconclusive_not_counted_refuted"
+    },
+    "IR-072": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "planning consumes inputs. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestMultiAgentIR071_072_073_074.test_planning_consumes_supplied_findings"
+    },
+    "IR-073": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "contribution failures recorded. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestMultiAgentIR071_072_073_074.test_contribution_db_failure_recorded"
+    },
+    "IR-074": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "planning failures recorded. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "historical-targeted.xml::tests.test_v1117_repairs.TestMultiAgentIR071_072_073_074.test_planning_consumes_supplied_findings",
+      "remaining_limitation": "No independently mapped passing control in this continuation."
+    },
+    "IR-075": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "unknown params honest. Regression-tested in tests/test_v1117_repairs.py (41 tests green).",
+      "v1118_status": "REVALIDATED_RESUMED",
+      "v1118_evidence": "final-focused.xml::.test_ir075_unknown_model_count"
+    },
+    "IR-076": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "Requests attributed to the wrong audit window. (a) Production: sibling role tasks survived a failing stage (bare gather) and emitted requests after terminal — fail-fast gather + explicit cancellation. (b) Harness: CR-144 recovery swept stale queued jobs into a later test's window — run_job_sync cancels leftovers first. Reproduced by matrix seeds 5678/2026/9999; regression test TestIR076FailFastGather.",
+      "v1118_status": "CURRENT_MATRIX_EVIDENCE",
+      "v1118_evidence": "The RC9 single final full-suite record and preserved RC8 matrix are authoritative."
+    },
+    "actual patch application and byte-for-byte correctness": {
+      "disposition": "UNVERIFIED",
+      "note": "git apply --check verified; byte-for-byte round-trip harness pending",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Six Linux Git byte round-trip cases plus the CR-107 proposal and application workflow."
+    },
+    "complete live-model verification": {
+      "disposition": "UNAVAILABLE",
+      "note": "UNAVAILABLE in sandbox; disclosed",
+      "v1118_status": "OUT_OF_SCOPE",
+      "v1118_evidence": "Authorized fixtures use loopback and recorded provider protocols. Existing inference services were left alone."
+    },
+    "dashboard and browser integration": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-035/037 fixed; full browser matrix pending",
+      "v1118_status": "PARTIAL",
+      "v1118_evidence": "All 25 Firefox navigation routes rendered, plus filtering, report export/download, mobile navigation and SSE. Other engines and remaining mutation scenarios are open. RC4 verified a browser settings mutation across tabs and explicit EventSource reconnect from the observed cursor. RC5 also verified automatic Firefox reconnect after stream EOF, including resume from the actual rendered event ID."
+    },
+    "integration endpoint correctness": {
+      "disposition": "UNVERIFIED",
+      "note": "suite-covered; dedicated negative-control pass pending",
+      "v1118_status": "PARTIAL",
+      "v1118_evidence": "Reports, health, and SSE API checks plus Station route controls. All integrations and error cases remain open."
+    },
+    "kernel containment qualification": {
+      "disposition": "UNAVAILABLE",
+      "note": "UNAVAILABLE in sandbox; disclosed",
+      "v1118_status": "DEFERRED_DAYBREAK",
+      "v1118_evidence": "Suite uses stub containment. Kernel-level execution restrictions remain unverified."
+    },
+    "large-repository memory and processing scalability": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-042/043 reduce peaks; scalability benchmark pending",
+      "v1118_status": "PARTIAL",
+      "v1118_evidence": "Measured an index walk with 2,000 sources and one sparse 64 MiB exclusion. End-to-end scale remains open. RC3 also measured a synthetic 10,000-file snapshot with 9,999 edges. Production and concurrent workload profiling remains open. RC4 completed four 400-source static audits with two active workers and passed integrity checks. RC5 completed 12 synthetic 800-file static audits on two workers with consistent dependency rows."
+    },
+    "late-pause semantics": {
+      "disposition": "UNVERIFIED",
+      "note": "repro pending",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Final-stage pause is accepted while running. If all stages finish, completion clears the flag; terminal jobs refuse pause."
+    },
+    "nested-function symbol classification": {
+      "disposition": "UNVERIFIED",
+      "note": "repro pending",
+      "v1118_status": "REVALIDATED",
+      "v1118_evidence": "Nested functions inside a function or a method classified as functions in current regressions."
+    },
+    "nonatomic cache writes": {
+      "disposition": "UNVERIFIED",
+      "note": "mechanism plausible (put() without atomic rename); repro pending",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Publication fault reproduced. Same-directory temporary write and atomic replace preserve the last published value."
+    },
+    "repeated source parsing": {
+      "disposition": "UNVERIFIED",
+      "note": "partially addressed (IR-055/052); dedicated repro pending",
+      "v1118_status": "PARTIAL",
+      "v1118_evidence": "Warm cache test observed one parse per extraction product across identical requests. Context assembly now splits each fetched file only once per group. Cold cross-product and concurrent reuse remain open."
+    },
+    "source-length limits in dependency extraction": {
+      "disposition": "UNVERIFIED",
+      "note": "bounds reviewed; boundary repro pending",
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Parser tests and production snapshot fixture found all expected edges beyond old caps. Pre-existing persisted graphs are not rebuilt automatically."
+    },
+    "token expenditure accounting": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-027 fixed; agent-run ledger repro pending",
+      "v1118_status": "PARTIAL",
+      "v1118_evidence": "Attempt/reservation ledger verified for reported, estimated, authorization-refused, retry, deadline, cancellation and recovered reservations. Provider efficiency and complete role-to-job reconciliation remain open. RC3 extended this with exact fake-provider usage for two roles and a separate timeout attempt. Full provider and cross-job reconciliation remains open. RC4 exercised two concurrent jobs and reproduced a remaining discrepancy between provider and role completion for missing usage. See usage.txt. RC5 corrected missing, one-sided and zero usage in fixture accounting. Existing providers and crash attribution remain open."
+    },
+    "ENG-1118-F1-UNKNOWN": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "F1 no longer assumes unknown false-positive counts are zero. Complete-evidence F1 stays covered."
+    },
+    "ENG-1118-UTF8": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "A short Unicode source was excluded by the ASCII-printability heuristic. Valid Unicode text and control-heavy binary samples are now differentiated."
+    },
+    "ENG-1118-CONTEXT-SPLIT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "The complete source was split twice for two slices even though it was retrieved once. Per-group line cache now shares the split."
+    },
+    "ENG-1118-SSE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Node VM reproduces undefined reconnect symbol; fixed lifecycle passes cursor, bounded backoff, stale timer and terminal close checks."
+    },
+    "ENG-1118-DASHBOARD-POLL": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Firefox exposed an App reference at script load before App is defined. View-local polling initialization repaired; navigation and SSE checked in Firefox."
+    },
+    "ENG-1118-DOC": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Restored missing CR-104 through CR-115 integration handoff after existing checkpoint documentation test failed."
+    },
+    "ENG-1118-VERSION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Existing dashboard version test reproduced the stale fallback; native runtime check exercises import from clean extraction."
+    },
+    "ENG-1118-PATCH-FIXTURE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Two CR-107 fixtures could select evidence for a different path. Bound selection to the snapshot file carrying the test edit."
+    },
+    "ENG-1118-R2-SETTINGS": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_settings_upsert_and_atomic_failure, test_persisted_setting_applies_on_new_context and settings-commit.txt. Repeated writes, failed statement, failed COMMIT and context restart agree. Worker-pool resizing requires restart and is signalled.",
+      "rc2_status": "OPEN",
+      "rc2_evidence": "Repeated update of the same runtime setting raises a SQLite unique-key error after changing in-memory state. See open-findings.txt."
+    },
+    "ENG-1118-R2-LEGACY-MATCH": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_legacy_prior_consumed_once. Shared consumption prevents reuse by legacy findings.",
+      "rc2_status": "OPEN",
+      "rc2_evidence": "Two legacy current findings can both consume one historic prior. See open-findings.txt."
+    },
+    "ENG-1118-R2-PYTHON-GUARD": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "final-targeted.xml and RC3 qualification evidence. test_python_metadata_agrees_with_production_minimum and python312-qualification.txt. Python 3.12 metadata and installer guards agree with syntax and CI. Native PowerShell execution remains open.",
+      "rc2_status": "OPEN",
+      "rc2_evidence": "Installer guards advertise Python 3.11 although structured.py uses Python 3.12 generic-function syntax. The qualified drill used Python 3.14."
+    },
+    "ENG-1118-R3-NAVIGATION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "navigation-before.txt and navigation-after.txt reproduce and verify a slow prior route overwriting the current dashboard view."
+    },
+    "ENG-1118-R3-DEPENDENCIES": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "test_old_dependency_rows_rebuilt_on_verified_reuse verifies stale persisted file dependency repair, stable ID and idempotence."
+    },
+    "ENG-1118-R3-WHEEL-VERSION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "wheel-version-before.txt reports stale 1.1.15. python312-qualification.txt verifies installed 1.1.18 from distribution metadata."
+    },
+    "ENG-1118-R3-PACK-MANIFEST": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC4 manifests account for exact rendered content after transformation, bounded framing and omissions. Partial outer cuts do not claim the original line interval. Verified verifier prompt and separation from full-file coverage. See before-suite.txt and final-targeted.xml.",
+      "rc3_status": "OPEN_REPRODUCED",
+      "rc3_evidence": "remaining-controls.txt. With a tight budget, one section is rendered and two are listed in the delivery manifest."
+    },
+    "ENG-1118-R3-REVIEWBENCH-ID": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC4 returns indexed BenchmarkImportError before conversion. Tested null, whitespace, boolean, numeric, list and mapping IDs plus malformed finding fields. See before-suite.txt and final-targeted.xml.",
+      "rc3_status": "OPEN_REPRODUCED",
+      "rc3_evidence": "remaining-controls.txt. A non-string instance ID triggers AttributeError instead of a structured invalid-manifest result."
+    },
+    "ENG-1118-R4-SETTINGS-PROCESS": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Requested overrides are read from one committed SQLite snapshot. Verification uses live settings at stage entry; pool sizes are fixed for the process and effective values are separately exposed. Process, failed COMMIT, repeated write and restart fixtures passed. See RC5 before and after JUnit and executable probes.",
+      "rc4_status": "OPEN_REPRODUCED",
+      "rc4_evidence": "concurrency_probe.py. Forty concurrent writes and reads agree within one process. The second process sees startup state until explicit reload."
+    },
+    "ENG-1118-R4-USAGE-PARTIAL": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "The parsers preserve absent values and explicit zeros. Estimated and partial usage propagate consistently to attempt, role, job and provider totals for tested circumstances. Identified attempt billing and role credit share a transaction. See RC5 before and after JUnit and executable probes.",
+      "rc4_status": "OPEN_REPRODUCED",
+      "rc4_evidence": "usage_probe.py. Missing totals are estimated in the provider ledger but role completion differs. A one-sided provider response appears as reported with zero completion. Simultaneous job attribution is correct in the fixture."
+    },
+    "ENG-1118-R4-REPORT-RACE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Unique final filenames and private same-filesystem writes prevent concurrent collisions. File write and metadata insert failures have cleanup. Repeated exports independently verified every checksum. See RC5 before and after JUnit and executable probes.",
+      "rc4_status": "OPEN_REPRODUCED",
+      "rc4_evidence": "reports_probe.py. Forced concurrent Markdown generation reuses an output path and invalidates one committed checksum."
+    },
+    "ENG-1118-R5-SCHEDULER-OWNERSHIP": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Canonical database sidecar ownership in production lifespan. Duplicate start rejected, recovery succeeded after abrupt owner exit. See final-scheduler_after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "scheduler_probe.py. Independent worker startup reclaims a job which a live peer is processing. Single scheduler remains the qualified topology."
+    },
+    "ENG-1118-R5-PAUSE-CANCEL-FLAG": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Terminal cancellation clears pause. Conditional writes protect completed or paused state transitions. See final-pause_cancel_after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "pause_cancel_probe.py. Cancellation wins both final-stage orderings. An accepted pause before cancellation leaves pause_requested set on the cancelled row."
+    },
+    "ENG-1118-R5-RELATIONSHIP-GRAPH-REFRESH": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Delete, replace, file watermarks and graph state share one transaction. Forced write failure kept the historical edge and a retry reused valid state. See graph-after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "graph_probe.py. Relationship graph state is advanced before edge insertion. An interrupted insertion left a retry with no edges and existing unchanged-file markers."
+    },
+    "ENG-1118-R5-ANALYZER-PROBE-REQUEST": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Optional list is explicit and independent of valid request parsing. See final-additional_after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "remaining_engineering_probe.py reproduces AttributeError at the analyzer probe route for an absent request schema field, before analyzer execution."
+    },
+    "ENG-1118-R5-ANALYZER-OUTPUT-ARRAY": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Decode the outer JSON payload including every object. Malformed arrays stay invalid. See test_v1118_rc6.py.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "remaining_engineering_probe.py. Log lines surrounding a multi-object JSON array prevent tool output from parsing."
+    },
+    "ENG-1118-R5-METRICS-INCOMPLETE-INPUT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Precision is undefined for missing false-positive evidence. Rates aggregate as macro means and seeded micro recall pools counts. See final-additional_after.txt and test_v1118_rc6.py.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "remaining_engineering_probe.py. Strict precision reports 1 with unknown false positives; aggregating three 0.5 recall records reports 1.5."
+    },
+    "ENG-1118-R5-LOG-HANDLER-OWNERSHIP": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Detached file handler is closed on repeated setup. See test_v1118_rc6.py and final-additional_after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "remaining_engineering_probe.py. Removing a file handler during reconfiguration does not close it if a reference remains."
+    },
+    "ENG-1118-R5-STRUCTURED-REPAIR-EVIDENCE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "JSON string tokens are protected throughout trailing comma and comment repair. Syntax-only retries preserve smart punctuation and escapes in the tested UTC-independent fixture.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "remaining_engineering_probe.py. Repair of an otherwise malformed JSON envelope changes smart punctuation in evidence values."
+    },
+    "ENG-1118-R5-BENCHMARK-INFO-DISTANCE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Distance optimization uses filtered claims. Tested informational insertion, independent cardinality oracle and incomplete empty verification input. See repository-exact.txt and final-additional_after.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "An excluded information-only row changed the distances computed for two accepted claims. See deeper_contract_probe.py."
+    },
+    "ENG-1118-R5-REPOSITORY-INITIAL-SNAPSHOT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Managed initial import rows and snapshots publish together and cleanup permits retry. Common path for local/ZIP/Git and PR ingestion. See repository-exact.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "A forced initial snapshot failure left a committed repository row without any snapshot. See deeper_contract_probe.py."
+    },
+    "ENG-1118-R5-INVESTIGATION-LATE-RANGE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Registered physical lines are streamed beyond the initial read prefix and content is bounded by remaining allowance. Metadata distinguishes empty, unavailable and partial output. See repository-exact.txt.",
+      "rc5_status": "OPEN_REPRODUCED",
+      "rc5_evidence": "A request beyond the read window returned success with empty content; another exceeded the remaining one-token allowance. See deeper_contract_probe.py."
+    },
+    "ENG-1118-R6-RETRIEVAL-NEWLINE-EXTENT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/new_boundaries-before.txt and new_boundaries-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "new_boundaries.py. A 40-complete-line truncated source section reports end line 41."
+      }
+    },
+    "ENG-1118-R6-INCOMPLETE-CORPUS-REUSE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/new_boundaries-before.txt and new_boundaries-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "new_boundaries.py. An interrupted corpus tree without any case manifest is accepted as a reusable corpus."
+      }
+    },
+    "ENG-1118-R6-INTERRUPTED-REPORT-ORPHAN": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/interruption_probe-before.txt and interruption_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "interruption_probe.py. A process exit after atomic file publication and before metadata insert leaves an unindexed orphan even after a successful report-generation retry."
+      }
+    },
+    "ENG-1118-R6-STRUCTURED-METRIC-UNKNOWN": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/math_review-before.txt and math_review-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "math_review.py. Structured recovery rate with an unknown first-pass count substitutes zero and returns 0.3 instead of an undefined value."
+      }
+    },
+    "ENG-1118-R6-PHANTOM-SOURCE-LOCATION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/location_exports_probe-before.txt and location_exports_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "location_exports_probe.py. validate_location accepts line 2 of a physical one-line file ending in a newline."
+      }
+    },
+    "ENG-1118-R6-SARIF-UNKNOWN-COORDINATE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/location_exports_probe-before.txt and location_exports_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "location_exports_probe.py. SARIF exports an unknown coordinate as line 1."
+      }
+    },
+    "ENG-1118-R6-CONTEXT-MATERIALIZATION-GAP": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/runner_context_probe-before.txt and runner_context_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "runner_context_probe.py. Missing required source yields zero materialized batches and a complete flag."
+      }
+    },
+    "ENG-1118-R6-TEST-RUN-DIRECTORY-COLLISION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/runner_context_probe-before.txt and runner_context_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "runner_context_probe.py. Two attempts for the same job in one second reuse the worktree path and the second raises FileExistsError."
+      }
+    },
+    "ENG-1118-R6-LOGGING-HANDOFF-LOSS": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/logging_boundary_probe-before.txt and logging-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "logging_boundary_probe.py. A concurrent INFO record can be lost between detaching the old handlers and installing the new ones. Detached file descriptor closure succeeds."
+      }
+    },
+    "ENG-1118-R6-ARCHITECTURE-ROOT-EDGE-COUNT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Qualification evidence probes/snapshot_architecture_probe-before.txt and snapshot_architecture_probe-after.txt, executable harnesses alongside transcripts.",
+      "rc6_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "snapshot_architecture_probe.py. Root-level dependency edges exist in total_edges but are absent from root component incoming and outgoing counts."
+      }
+    },
+    "ENG-1118-R7-MIGRATION-PARTIAL-DDL": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Independent SQL failure and interrupted migration probes, deferred constraint failure at commit, before/after reproduction, historical schema fixtures and idempotent retry.",
+      "rc7_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "An injected SQL error leaves earlier DDL committed while schema_version stays unchanged. See independent_review.py and its before/after transcripts."
+      }
+    },
+    "ENG-1118-R7-BENCHMARK-AGGREGATE-UNKNOWN": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "AI and deterministic resumed metrics before/after, explicit zero and missing data, invalid scoring and empty clean controls, comparative/micro/macro controls and independent 26-formula and 300-case evidence.",
+      "rc7_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "Incomplete false-positive input becomes an aggregate integer zero; separate from structured recovery. See independent_review.py and its before/after transcripts."
+      }
+    },
+    "ENG-1118-R7-GITHUB-CANCELLED-ACTION-STATE": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Mock cancellation and transport boundaries before/after, ambiguous outcome persisted, startup recovery, duplicate claim denied. No GitHub requests.",
+      "rc7_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "An interrupted mocked external request leaves executing with no persisted certainty. See github_lifecycle_probe.py. No GitHub network requests occurred."
+      }
+    },
+    "ENG-1118-R7-NAMESPACE-IMPORT-FROM-DEPENDENCY": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Ordinary and from-import aliases, relative and nested namespace packages and historical snapshot refresh with unchanged identity. External unknown dependencies retained.",
+      "rc7_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "A Python namespace package import from svc import tasks misses the internal file dependency that the equivalent import svc.tasks records. See source_config_probe.py."
+      }
+    },
+    "ENG-1118-R7-REPAIR-WORKING-COPY-REGISTRATION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Benign patch and registration failure, abrupt process exit, retry, concurrent same patch, and preservation of original source and registered valid repairs.",
+      "rc7_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "A database registration failure leaves a published changed working copy with a pending patch record and no target path. See repair_publication_probe.py."
+      }
+    },
+    "ENG-1118-R7-GLOBAL-LOCALIZATION-ASSIGNMENT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "Exhaustive oracle over 300 small cases found 51 nonoptimal assignments in RC6 and zero in RC7. See independent_review.py and its before/after transcripts."
+    },
+    "ENG-1118-R8-MALFORMED-EXPERIMENT-MEASUREMENTS": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_malformed_benchmark_measurements_stay_unknown. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "Nonnumeric stored benchmark measurements can crash diagnostics even when a trial is rejected. See malformed-experiment-after.txt."
+      }
+    },
+    "ENG-1118-R8-CORPUS-CONCURRENT-PUBLICATION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_corpus_concurrent_publication_and_recovery. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "Independent corpus writers can collide during publication. See artifact-interruptions-after.txt."
+      }
+    },
+    "ENG-1118-R8-REPORT-SCRATCH-RECOVERY": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_report_recovery_keeps_active_scratch. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "A report writer terminated before publication leaves an incomplete private scratch directory. See artifact-interruptions-after.txt."
+      }
+    },
+    "ENG-1118-R8-TRUNCATED-EVIDENCE-LABEL": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_truncated_evidence_is_observation_only. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "Evidence can label a truncated capture complete and report a missing marker as an evaluated absence. See evidence-boundaries-after.txt."
+      }
+    },
+    "ENG-1118-R8-EMPTY-FILE-PATCH-VALIDATION": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_canonical_patch_for_existing_empty_file. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "A canonical insertion diff into an existing empty file is rejected at hunk start zero. See evidence-boundaries-after.txt."
+      }
+    },
+    "ENG-1118-R8-NESTED-JUNIT-DOUBLE-COUNT": {
+      "v1118_status": "REVALIDATED_REPAIRED",
+      "v1118_evidence": "RC9 targeted regression and final JUnit. test_nested_junit_counts_leaf_testcases_once. Original reproduction in RC8 qualification evidence.",
+      "rc8_disposition": {
+        "v1118_status": "OPEN_REPRODUCED",
+        "v1118_evidence": "The supporting JUnit reporting utility counts a nested test more than once. See junit-nested-after.txt."
+      }
+    }
+  },
+  "release": "1.1.18-RC9",
+  "updated": "2026-12-03",
+  "historical_counts": {
+    "confirmed_fixed": 73,
+    "unavailable": 2,
+    "unverified": 10
+  },
+  "counts": {
+    "REVALIDATED_RESUMED": 62,
+    "REVALIDATED_REPAIRED": 65,
+    "REVALIDATED": 2,
+    "CURRENT_MATRIX_EVIDENCE": 1,
+    "OUT_OF_SCOPE": 1,
+    "PARTIAL": 5,
+    "DEFERRED_DAYBREAK": 1
+  }
+}

@@ -1,0 +1,351 @@
+{
+  "counts": {
+    "confirmed_fixed": 73,
+    "unavailable": 2,
+    "unverified": 10
+  },
+  "dispositions": {
+    "IR-002": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "CONTINUE-FROM-HERE.md rewritten; CR-104..CR-115 integration annotation preserved (test verified)."
+    },
+    "IR-003": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "stale qualification docs archived to docs/archive-1.1.16/."
+    },
+    "IR-006": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "close() rolls back open transactions. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-007": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "terminal closure + DatabaseClosedError. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-008": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "open/close diagnostics + fingerprints. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-009": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "deterministic regression-test selection. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-010": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "analyzer prerequisites validated. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-011": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "zero-executed passes rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-012": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "qualification detection mirrors runners. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-013": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "negative counts rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-014": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "static coverage not overstated. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-015": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "credit limited to delivered spans. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-016": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "clean-control rate denominator fixed. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-017": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "distance-minimizing matching. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-018": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "absent ground truth unresolvable. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-019": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "recovery dedup. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-020": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "init failure releases slot. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-021": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "idempotent dispatch. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-022": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "interrupted stream rejected. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-023": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "protocol errors classified. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-024": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "error bodies classified. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-025": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "arrays kept whole. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-026": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "repair syntax-only. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-027": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "recovery tokens correct. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-028": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "report caps removed. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-029": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "HTML limitations. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-030": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "GNU no-EOL markers. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-031": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "header-shaped content. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-032": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "validation==application diff. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-033": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "completion gates mandatory stages. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-034": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "late cancellation honored. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-035": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "dashboard reconciles jobs. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-036": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "overflow recorded + self-heal. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-037": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "empty collection keeps monitoring. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-038": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "all duplicate pairs counted. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-039": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "relative imports resolve. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-040": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "side-effect imports. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-041": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "single-line Go imports. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-042": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "bounded streaming reads. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-043": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "lazy window scan. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-044": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "omission records. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-045": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "budget-respecting segmentation. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-046": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "REPEATED RETRIEVAL: addressed via the IR-055 cache-identity contract + lazy FTS rebuild; a dedicated re-retrieval counter repro remains open. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-047": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "architecture languages populated. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-048": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "RRF dedupe. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-049": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "valid coordinates. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-050": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "malformed envelopes are misses. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-051": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "manifest honesty. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-052": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "lazy FTS rebuild. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-053": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "outgoing deps retrieved. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-054": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "symbol-centered windows. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-055": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "PARSER_VERSION fingerprints. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-056": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "exact-line identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-057": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "case-preserving identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-058": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "coordinate validation + migration 35. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-059": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "canonical path identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-060": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "cross-fingerprint similarity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-061": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "full provider cache identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-062": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "evidence invalidates verdict cache. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-063": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "token-boundary grounding. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-064": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "legacy_unresolved. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-065": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "one prior per current. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-066": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "exclusive totals. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-067": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "non-negative allocations. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-068": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "no LIMIT 500. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-069": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "fingerprint identity. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-070": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "no collection caps. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-071": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "inconclusive != refuted. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-072": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "planning consumes inputs. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-073": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "contribution failures recorded. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-074": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "planning failures recorded. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-075": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "unknown params honest. Regression-tested in tests/test_v1117_repairs.py (41 tests green)."
+    },
+    "IR-076": {
+      "disposition": "CONFIRMED+FIXED",
+      "note": "Requests attributed to the wrong audit window. (a) Production: sibling role tasks survived a failing stage (bare gather) and emitted requests after terminal \u2014 fail-fast gather + explicit cancellation. (b) Harness: CR-144 recovery swept stale queued jobs into a later test's window \u2014 run_job_sync cancels leftovers first. Reproduced by matrix seeds 5678/2026/9999; regression test TestIR076FailFastGather."
+    },
+    "actual patch application and byte-for-byte correctness": {
+      "disposition": "UNVERIFIED",
+      "note": "git apply --check verified; byte-for-byte round-trip harness pending"
+    },
+    "complete live-model verification": {
+      "disposition": "UNAVAILABLE",
+      "note": "UNAVAILABLE in sandbox; disclosed"
+    },
+    "dashboard and browser integration": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-035/037 fixed; full browser matrix pending"
+    },
+    "integration endpoint correctness": {
+      "disposition": "UNVERIFIED",
+      "note": "suite-covered; dedicated negative-control pass pending"
+    },
+    "kernel containment qualification": {
+      "disposition": "UNAVAILABLE",
+      "note": "UNAVAILABLE in sandbox; disclosed"
+    },
+    "large-repository memory and processing scalability": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-042/043 reduce peaks; scalability benchmark pending"
+    },
+    "late-pause semantics": {
+      "disposition": "UNVERIFIED",
+      "note": "repro pending"
+    },
+    "nested-function symbol classification": {
+      "disposition": "UNVERIFIED",
+      "note": "repro pending"
+    },
+    "nonatomic cache writes": {
+      "disposition": "UNVERIFIED",
+      "note": "mechanism plausible (put() without atomic rename); repro pending"
+    },
+    "repeated source parsing": {
+      "disposition": "UNVERIFIED",
+      "note": "partially addressed (IR-055/052); dedicated repro pending"
+    },
+    "source-length limits in dependency extraction": {
+      "disposition": "UNVERIFIED",
+      "note": "bounds reviewed; boundary repro pending"
+    },
+    "token expenditure accounting": {
+      "disposition": "UNVERIFIED",
+      "note": "IR-027 fixed; agent-run ledger repro pending"
+    }
+  },
+  "release": "1.1.17",
+  "updated": "second corrective session"
+}
