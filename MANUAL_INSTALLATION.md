@@ -1,4 +1,4 @@
-# CodeRaven 1.1.18 isolated installation and rollback
+# CodeRaven 1.1.19 isolated installation and rollback
 
 This candidate was qualified in disposable side-by-side directories on Ubuntu
 Portable with Python 3.14.4. A separate CPython 3.12.14 environment
@@ -17,9 +17,19 @@ then verify the internal manifest from its root.
 ```bash
 sha256sum -c --quiet SHA256SUMS.sources
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt -c constraints.txt
 .venv/bin/python -m pip check
 ```
+
+`constraints.txt` pins the exact dependency closure 1.1.19 was
+qualified against; `requirements.txt` alone keeps only the supported
+floors. Static analyzer CLIs (`ruff`, `bandit`, `radon`, `vulture`,
+`semgrep`, `gitleaks`, ...) are OPTIONAL and are not installed by
+`requirements.txt`: the application reports each one as `unavailable`
+with its install hint, and analyzers that are present are discovered
+inside the application virtualenv as well as on PATH. Install the ones
+you want, e.g. `.venv/bin/python -m pip install bandit ruff radon vulture`.
 
 The source and installers require Python 3.12 or later. In an isolated
 drill, supply a fresh configuration with an unused loopback port, a dedicated

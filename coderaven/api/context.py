@@ -137,6 +137,27 @@ def set_context(ctx: AppContext) -> None:
         _CONTEXT = ctx
 
 
+def current_context() -> AppContext | None:
+    """The context installed right now, if any (no side effects)."""
+    with _LOCK:
+        return _CONTEXT
+
+
+def restore_context(previous: AppContext | None) -> None:
+    """Reinstall ``previous`` without closing anything.
+
+    CR-181: an application shutdown closes ITS OWN database. The global
+    slot must then go back to whatever was installed before that lifespan
+    started, because leaving the closed context installed makes every
+    later ``get_context()`` consumer — an embedded harness, a qualification
+    script, a second app instance in the same process — hit a terminal
+    ``DatabaseClosedError`` for a handle it never owned.
+    """
+    global _CONTEXT
+    with _LOCK:
+        _CONTEXT = previous
+
+
 def reset_context() -> None:
     global _CONTEXT
     with _LOCK:

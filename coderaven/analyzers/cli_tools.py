@@ -43,7 +43,8 @@ class _CliAnalyzer(Analyzer):
     def _unavailable(self) -> tuple[list[Finding], AnalyzerResult]:
         return [], AnalyzerResult(
             analyzer_id=self.id, status=STATUS_UNAVAILABLE,
-            error=f"{self.binary[0]} not found on PATH. Install: {self.install_hint}")
+            error=(f"{self.binary[0]} not found in the application environment "
+                   f"or on PATH. Install: {self.install_hint}"))
 
     def _finish(self, findings: list[Finding], status: str, exit_code: int,
                 stdout: str, stderr: str, duration: float, version: str | None,

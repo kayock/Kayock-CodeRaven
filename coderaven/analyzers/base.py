@@ -17,6 +17,7 @@ import re
 from contextvars import ContextVar
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -144,14 +145,44 @@ class Analyzer:
         raise NotImplementedError
 
 
+def interpreter_bin_dir() -> str:
+    """Directory holding the interpreter running this application."""
+    return str(Path(sys.executable).parent)
+
+
+def tool_search_path() -> str:
+    """PATH used to locate and run analyzer CLIs.
+
+    Analyzers are installed into THIS application's virtualenv, and the
+    process can be started several ways: the systemd unit, a bare
+    ``.venv/bin/python -m coderaven.main``, or an activated shell. Ambient
+    PATH is therefore not authoritative. The running interpreter's own bin
+    directory is searched first, so a tool the installation provides is never
+    reported ``unavailable`` (and never fails to execute) merely because the
+    caller did not activate the virtualenv.
+    """
+    entries: list[str] = []
+    for part in (interpreter_bin_dir(),
+                 *(os.environ.get("PATH") or "").split(os.pathsep)):
+        if part and part not in entries:
+            entries.append(part)
+    return os.pathsep.join(entries)
+
+
 def which_version(cmd: list[str], version_flag: str = "--version",
                   timeout: int = 30) -> tuple[bool, str | None]:
     """Detect a CLI tool and capture its version string."""
-    binary = shutil.which(cmd[0])
+    binary = shutil.which(cmd[0], path=tool_search_path())
     if not binary:
         return False, None
     try:
-        proc = subprocess.run([*cmd, version_flag], capture_output=True, text=True, timeout=timeout)
+        # Execute the binary that was just resolved: re-resolving `cmd[0]`
+        # against ambient PATH would fail for a venv-provided tool whenever the
+        # caller did not activate the virtualenv, reporting "installed (version
+        # unknown)" (or, worse, probing a different installation).
+        proc = subprocess.run([binary, *cmd[1:], version_flag], capture_output=True,
+                              text=True, timeout=timeout,
+                              env={**os.environ, "PATH": tool_search_path()})
         out = (proc.stdout or proc.stderr or "").strip().splitlines()
         return True, (out[0][:120] if out else "unknown version")
     except (subprocess.SubprocessError, OSError):
@@ -195,7 +226,7 @@ def run_tool(args: list[str], cwd: Path, timeout: int,
     # must be bounded. HOME points at a throwaway scratch dir.
     scratch = _tempfile.mkdtemp(prefix="coderaven-analyzer-env-")
     env = {
-        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "PATH": tool_search_path(),
         "HOME": scratch,
         "TMPDIR": scratch,
         "NO_COLOR": "1", "CI": "1", "LC_ALL": "C",

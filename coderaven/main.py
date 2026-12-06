@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from coderaven import APP_NAME, __version__
-from coderaven.api.context import build_context, set_context
+from coderaven.api.context import (build_context, current_context,
+                                  restore_context, set_context)
 
 log = logging.getLogger("coderaven.main")
 
@@ -24,6 +25,7 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    previous = current_context()
     ctx = build_context()
     from coderaven.core.jobs import scheduler_ownership
     from coderaven.reports.common import recover_report_files
@@ -45,6 +47,9 @@ async def lifespan(app: FastAPI):
                 await ctx.job_manager.shutdown()
     finally:
         ctx.db.close()
+        # CR-181: never leave a CLOSED context installed globally — restore
+        # whatever was active before this lifespan took over.
+        restore_context(previous)
         log.info("shutdown complete")
 
 

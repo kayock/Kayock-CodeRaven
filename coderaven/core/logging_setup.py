@@ -9,7 +9,9 @@ from threading import RLock
 
 _RECONFIGURE = RLock()
 
-# Patterns redacted from every log record and every exported report.
+# Patterns redacted from every log record. Exported audit reports are NOT
+# redacted here: their evidence snippets must stay faithful to the scanned
+# source (secret detection already runs under gitleaks --redact).
 REDACTION_PATTERNS = [
     (re.compile(r"(?i)(authorization['\"]?\s*[:=]\s*)(Bearer\s+)?[\w.\-+/=]{8,}"), r"\1<redacted>"),
     (re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd)\s*[:=]\s*['\"]?[\w.\-+/=]{8,}"), r"\1=<redacted>"),

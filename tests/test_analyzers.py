@@ -8,13 +8,15 @@ import shutil as _shutil
 
 import pytest as _pytest
 
+from coderaven.analyzers.base import tool_search_path
+
 _requires_ruff = _pytest.mark.skipif(
-    _shutil.which("ruff") is None,
+    _shutil.which("ruff", path=tool_search_path()) is None,
     reason="optional analyzer 'ruff' not installed in this environment — "
            "the test requires a REAL ruff run (honest 'unavailable' "
            "disclosure is exercised by the unavailable-path tests)")
 _requires_bandit = _pytest.mark.skipif(
-    _shutil.which("bandit") is None,
+    _shutil.which("bandit", path=tool_search_path()) is None,
     reason="optional analyzer 'bandit' not installed in this environment — "
            "the test requires a REAL bandit run")
 
@@ -38,7 +40,7 @@ class TestRegistry:
             assert expected in ids, f"{expected} not registered"
 
     @_pytest.mark.skipif(
-        _shutil.which("ruff") is None,
+        _shutil.which("ruff", path=tool_search_path()) is None,
         reason="registry availability assertions need the optional ruff "
                "binary; the unavailable path is covered by other tests")
     def test_detect_all_reports_honest_status(self):
@@ -88,7 +90,7 @@ class TestBanditIntegration:
     # prerequisite — without bandit installed this test used to fail on
     # status != "completed" instead of honestly skipping.
     @_pytest.mark.skipif(
-        _shutil.which("bandit") is None,
+        _shutil.which("bandit", path=tool_search_path()) is None,
         reason="optional analyzer 'bandit' not installed — the test "
                "requires a real analyzer run")
     def test_bandit_finds_sql_injection(self, tmp_path):

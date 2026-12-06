@@ -1,4 +1,4 @@
-# Installation and upgrades — 1.1.18
+# Installation and upgrades — 1.1.19
 
 Automated upgrade scripts are discontinued and unqualified.
 `scripts/upgrade_to_1_1_8.sh` is kept for reference only. It is not a
@@ -11,15 +11,16 @@ are in `MANUAL_INSTALLATION.md`.
 
 ```bash
 sha256sum -c SHA256SUMS
-unzip Kayock-CodeRaven-1.1.18-RC9-Ubuntu-Portable.zip -d ~/Applications
-cd ~/Applications/Kayock-CodeRaven-1.1.18-RC9-Ubuntu-Portable
+unzip Kayock-CodeRaven-1.1.19.zip -d ~/Applications
+cd ~/Applications/Kayock-CodeRaven-1.1.19
 sha256sum -c --quiet SHA256SUMS.sources
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt -c constraints.txt
 .venv/bin/python -m pip check
 cp config.sample.yaml coderaven.yaml   # edit host, port, and providers
 .venv/bin/python -m coderaven.main
-curl -s http://127.0.0.1:8420/api/health    # "version": "1.1.18"
+curl -s http://127.0.0.1:8420/api/health    # "version": "1.1.19"
 ```
 
 Python 3.12 or later is required. The Station install used Python 3.14.4.

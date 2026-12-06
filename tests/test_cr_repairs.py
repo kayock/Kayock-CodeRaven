@@ -16,8 +16,10 @@ import pytest
 
 import shutil as _shutil
 
+from coderaven.analyzers.base import tool_search_path
+
 _requires_bandit = pytest.mark.skipif(
-    _shutil.which('bandit') is None,
+    _shutil.which('bandit', path=tool_search_path()) is None,
     reason="optional analyzer 'bandit' not installed — the test requires a REAL analyzer run (CR-183 honest 'unavailable' disclosure is covered separately)")
 
 from coderaven.core.cancel import CancelToken

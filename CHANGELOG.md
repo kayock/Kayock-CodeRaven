@@ -1,3 +1,45 @@
+# 1.1.19
+
+## Release qualification additions
+
+- Dependency audit (`pip-audit` 2.10.1) of the installed environment and of
+  `requirements.txt`: no vulnerabilities in any runtime dependency. The only
+  findings were in the virtualenv's bundled `pip` 25.1.1, which is upgraded
+  during installation (`pip install --upgrade pip`).
+- `constraints.txt` pins the exact dependency closure 1.1.19 was qualified
+  against, so a fresh install is reproducible: `pip install -r
+  requirements.txt -c constraints.txt`.
+- Analyzer `unavailable` messages say "not found in the application
+  environment or on PATH" — CR-180 made discovery venv-aware, so the old
+  "not found on PATH" wording was inaccurate.
+- Installation documentation updated for 1.1.19 (archive name, constraints,
+  pip upgrade, and the fact that analyzer CLIs are optional and are found in
+  the virtualenv when installed there).
+
+## Fixed — CR-180: analyzer discovery depended on the caller's shell
+
+- `coderaven/analyzers/base.py` resolved analyzer CLIs (`bandit`, `ruff`) with
+  `shutil.which()` against the AMBIENT `PATH`, although the installation ships
+  them inside its own virtualenv. Started as `.venv/bin/python -m
+  coderaven.main` (as the systemd unit does) from an unactivated shell, the
+  same tree reported every external analyzer `unavailable`, produced zero
+  findings, and failed 27 tests — including the harness-claim, fingerprint and
+  report suites. `tool_search_path()` now searches the running interpreter's
+  bin directory first and then `PATH`, de-duplicated, and both detection and
+  execution use it (`run_tool` exports it to the analyzer).
+- The version probe executed the bare command name instead of the binary it had
+  just resolved, so a venv-provided tool degraded to `installed (version
+  unknown)` — enough to fail tool-version-pin enforcement — or silently probed
+  a different installation. It now executes the resolved path.
+- Analyzer-dependent test markers used the same ambient-PATH probe and skipped
+  their real `bandit`/`ruff` runs in exactly the deployment where the defect
+  occurred, which kept the suite green: 24 skipped before, 10 after. The
+  markers now ask the application's own resolver.
+- Regression coverage: `tests/test_cr180_analyzer_tool_path.py` (discovery,
+  de-duplication, detection and execution under an empty `PATH`, real version
+  parse). The suite passes with `PATH` stripped of the virtualenv:
+  1151 passed, 0 failed, 10 skipped, versus 1147/27/24 before.
+
 # 1.1.18 release candidate
 
 - Installed on Ubuntu Station over the existing 1.1.9 service. Schema migrated 33 → 35 with operator repositories, jobs, and findings retained. Health reports 1.1.18.
